@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import type { Database } from "bun:sqlite";
 import { parseRawEmail, type AddressEntry, type ParsedEmail } from "./parser";
@@ -166,6 +166,8 @@ export function initEmailStore(db: Database, options: EmailInitOptions = {}): Em
       db.exec("DELETE FROM email_messages");
       db.exec("DELETE FROM email_contacts");
       db.exec("DELETE FROM email_folders");
+      db.exec("DELETE FROM email_imap_messages");
+      db.exec("DELETE FROM email_imap_folders");
       db.exec("COMMIT");
     } catch (error) {
       db.exec("ROLLBACK");
@@ -176,8 +178,10 @@ export function initEmailStore(db: Database, options: EmailInitOptions = {}): Em
   const maildir = options.maildir ?? existing?.maildir;
   if (!maildir) throw new Error("missing --maildir (and MAILDIR is not set)");
   const absoluteMaildir = path.resolve(maildir.replace(/^~(?=\/|$)/, process.env.HOME ?? "~"));
-  if (!existsSync(absoluteMaildir) || !statSync(absoluteMaildir).isDirectory()) {
-    throw new Error(`maildir does not exist or is not a directory: ${absoluteMaildir}`);
+  if (!existsSync(absoluteMaildir)) {
+    mkdirSync(absoluteMaildir, { recursive: true, mode: 0o700 });
+  } else if (!statSync(absoluteMaildir).isDirectory()) {
+    throw new Error(`maildir is not a directory: ${absoluteMaildir}`);
   }
   const settings: EmailSettings = {
     maildir: absoluteMaildir,

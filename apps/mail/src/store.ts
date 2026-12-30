@@ -10,7 +10,7 @@ import type {
 } from "@phi/shared";
 import type { IngestResult, InboundMessage } from "./types";
 
-const SCHEMA_VERSION = 2;
+const SCHEMA_VERSION = 3;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS lines (
@@ -278,6 +278,32 @@ CREATE TRIGGER IF NOT EXISTS email_messages_au AFTER UPDATE ON email_messages BE
 END;
 `;
 
+const IMAP_SCHEMA = `
+CREATE TABLE IF NOT EXISTS email_imap_folders (
+  account TEXT NOT NULL,
+  folder TEXT NOT NULL,
+  uid_validity INTEGER,
+  uid_next INTEGER,
+  last_uid INTEGER NOT NULL DEFAULT 0,
+  last_sync_at INTEGER,
+  last_error TEXT,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY(account, folder)
+);
+
+CREATE TABLE IF NOT EXISTS email_imap_messages (
+  account TEXT NOT NULL,
+  folder TEXT NOT NULL,
+  uid_validity INTEGER NOT NULL,
+  uid INTEGER NOT NULL,
+  file_path TEXT NOT NULL,
+  flags TEXT NOT NULL DEFAULT '',
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY(account, folder, uid_validity, uid)
+);
+CREATE INDEX IF NOT EXISTS idx_email_imap_messages_path ON email_imap_messages(file_path);
+`;
+
 export function migrate(db: Database): void {
   const versionRow = db.query("PRAGMA user_version").get() as { user_version: number } | null;
   const version = versionRow?.user_version ?? 0;
@@ -289,6 +315,7 @@ export function migrate(db: Database): void {
   try {
     if (version < 1) db.exec(SCHEMA);
     if (version < 2) db.exec(EMAIL_SCHEMA);
+    if (version < 3) db.exec(IMAP_SCHEMA);
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     db.exec("COMMIT");
   } catch (error) {

@@ -14,6 +14,8 @@ export * from "./email/query";
 export * from "./email/labels";
 export * from "./email/contacts";
 export * from "./email/operations";
+export * from "./imap/client";
+export * from "./imap/sync";
 
 function parseConfigArg(argv: string[]): string | undefined {
   for (let index = 0; index < argv.length; index += 1) {
