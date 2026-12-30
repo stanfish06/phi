@@ -17,6 +17,7 @@ bun install
 - [Architecture](./docs/architecture.md)
 - [Design decisions](./docs/design.md)
 - [Testing standard](./docs/testing.md)
+- [Email indexing and mu-compatible commands](./docs/mail-email.md)
 - [Phone message research and providers](./docs/mail-phone-messages.md)
 - [Cheap phone numbers by country and payment methods](./docs/phone.md)
 - [Remote deployment requirements](./docs/deploy-remote.md)

@@ -199,7 +199,8 @@ curl -X POST "http://127.0.0.1:8787/api/hooks/sms/us-number?token=$PHI_US_NUMBER
 Query across countries:
 
 ```bash
-bun run phi -- db query "SELECT l.country, l.phone_e164, count(*) AS n FROM messages m JOIN lines l ON l.id = m.line_id GROUP BY l.id ORDER BY n DESC" --format table
+bun run phi -- messages --country US --format table
+# for ad-hoc SQL: bun run phi -- db path, then sqlite3 <path>
 ```
 
 ## Sources

@@ -6,10 +6,12 @@ Each record states the context, the decision, the alternatives considered and th
 | --- | --- | --- |
 | D1 | Use TypeScript on Bun across the monorepo | A polyglot Go/Rust proxy CLI with Node services |
 | D2 | One phi CLI manages service and proxy daemons | Separate per-service CLIs or externally managed processes |
-| D3 | SQLite with FTS5 as the message store with direct CLI access | Postgres reached only through the REST API |
+| D3 | SQLite with FTS5 as the message store, structured CLI queries and `db path` | Postgres reached only through the REST API |
 | D4 | Proxy engines stay external binaries behind adapters | Implementing proxy protocols in-process |
 | D5 | Local-first declarative deployment with remote requirements documented | Container orchestration and cloud IaC from day one |
 | D6 | Phone messages arrive through token-authenticated per-line webhooks | Per-provider polling daemons and built-in GSM hardware control |
+| D7 | Email mirrors mu's Maildir CLI on SQLite FTS5 instead of Xapian | Reimplementing only a minimal mail fetcher or embedding mu4e |
+| D8 | Grouped colorized CLI with structured queries, no raw SQL passthrough | A flat help screen and `phi db query <sql>` |
 
 ## D1. Use TypeScript on Bun across the monorepo
 
@@ -37,18 +39,18 @@ Alternatives:
 
 Consequences: One place records pids, logs and status. The CLI must handle stale pid files, idempotent starts and stops, and graceful stop timeouts. Remote deployments can wrap the same service processes in systemd units while keeping the same config and commands.
 
-## D3. SQLite with FTS5 as the message store with direct CLI access
+## D3. SQLite with FTS5 as the message store, structured CLI queries and `db path`
 
 Context: phi is local-first for a single user with a personal message volume. The CLI must query the message database directly, and the mail service must expose a REST API over the same data.
 
-Decision: Use a single SQLite database in WAL mode with a normal messages table and an external-content FTS5 table using the trigram tokenizer for substring and CJK search. `apps/mail` is the only writer and owns schema migrations. `phi db query` opens the database read-only and runs SELECT queries, printing a table, JSON or CSV.
+Decision: Use a single SQLite database in WAL mode with phone and email tables and external-content FTS5 tables using the trigram tokenizer for substring and CJK search. `apps/mail` owns schema migrations and writes; the CLI calls its typed operations. `phi messages` and `phi email find` expose structured query commands and print table, JSON or CSV; raw SQL is left to `sqlite3` against the path printed by `phi db path`.
 
 Alternatives:
 
 - Postgres reached only through the REST API: adds a server process and credentials to local setup, and makes direct CLI query depend on a running service.
 - Separate search engine for full text: another daemon and sync path for a single-user local store.
 
-Consequences: Backup is a file copy plus WAL checkpoint. Only one writer exists, and concurrent remote multi-user access is out of scope. Read-only CLI queries hit `SQLITE_BUSY` only during brief write transactions or checkpoints and respect a busy timeout.
+Consequences: Backup is a file copy plus WAL checkpoint. The mail daemon and email CLI commands serialize writes through SQLite WAL and a 5 second busy timeout; concurrent remote multi-user access is out of scope. `phi messages` opens read-only and hits `SQLITE_BUSY` only during brief write transactions or checkpoints.
 
 ## D4. Proxy engines stay external binaries behind adapters
 
@@ -89,3 +91,31 @@ Alternatives:
 - Built-in GSM hardware control: requires serial modem ownership and AT-command drivers inside phi, while Android/iPhone/virtual providers already terminate the carrier link.
 
 Consequences: Every phone line needs an inbound HTTP path; local usage targets loopback, and remote gateways need a TLS reverse proxy or tunnel. Gateways with custom headers can send the token as a header; URL-only senders use the query parameter. Provider-specific HMAC/signature verification and history backfill are added as adapters while the line and message schema stays fixed.
+
+
+## D7. Email mirrors mu's Maildir CLI on SQLite FTS5 instead of Xapian
+
+Context: Email needs the same local workflow as GNU mu: index Maildirs, query with `from:`/`subject:`/flag/date/size fields, view and extract MIME parts, move messages and their flags, labels, contacts, threads and PGP/MIME verification. mu's index backend is Xapian and its ecosystem includes mu4e and a Guile server.
+
+Decision: Port mu's CLI behavior and storage semantics to `apps/mail/src/email/` on top of the shared SQLite database and FTS5 trigram tokenizer. Keep Maildir files as the source of truth, store labels in `email_labels`/`email_message_labels` instead of filenames, and keep the mu query language, output formats (`plain`, `links`, `xml`, `sexp`, `json`, `json2`), bookmarks, contacts formats and command flags. Do not replicate `mu server`, `scm` or `script`, which serve mu4e/Guile integrations.
+
+Alternatives:
+
+- A minimal email fetcher with only list and search: misses mu's move/flag, extract, labels, cfind and threading workflows.
+- Keep mu's Xapian store and shell out to the mu binary: adds a C++ dependency and two databases; SQLite FTS5 already handles substring and CJK matching.
+- Build an IMAP client instead of reading Maildir: requires credentials and a network sync layer, while existing Maildir consumers already write files.
+
+Consequences: One SQLite file holds phone and email data, backup stays a file copy, and the CLI works without a daemon. Xapian-only tuning and mu4e server integrations are not available; PDF attachment text requires `pdftotext` and verification requires `gpg`, both optional. Mapping details and intentional deviations are in `docs/mail-email.md`.
+
+## D8. Grouped colorized CLI with structured queries, no raw SQL passthrough
+
+Context: A flat help screen mixed lifecycle, phone and email commands, and `phi db query` only forwarded raw SQL, duplicating `sqlite3` while hiding the structured message filters and output formats.
+
+Decision: `apps/cli/src/help.ts` groups commands (Services, Messages, Email, Database), wraps descriptions to the terminal width, and applies ANSI styling only when the stream is a TTY, `NO_COLOR` is unset and `TERM` is not `dumb`; `format.ts` holds shared colors and table/CSV/JSON formatting. `phi messages` exposes typed phone filters (`--source`, `--country`, `--from`, `--since`, `--until`, `--limit`, `--offset`, `--format`) and full-text query terms. Raw SQL is available through `sqlite3` against `phi db path`, not through a `phi` subcommand. Email has its own grouped `phi email` command tree.
+
+Alternatives:
+
+- Keep `phi db query <sql>` next to new commands: two query surfaces, raw SQL in user muscle memory, and no shared validation or structured output schema.
+- Adopt a CLI framework or color library: extra dependencies for a small command table; `node:util.parseArgs`-style parsing and hand-written option specs keep startup fast.
+
+Consequences: Help is longer but scanned by group; command-specific usage is available with `phi <command> --help`; scripts get stable table/CSV/JSON output from structured queries. The command parser is local to `apps/cli` and must stay in sync with the help table.

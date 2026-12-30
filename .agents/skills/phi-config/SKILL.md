@@ -12,7 +12,7 @@ One `phi.toml` per host declares the mail service and phone line sources. The sc
 | Item | Path |
 | --- | --- |
 | Config | `${XDG_CONFIG_HOME:-~/.config}/phi/phi.toml` |
-| Message database | `${XDG_DATA_HOME:-~/.local/share}/phi/phi.db` |
+| Message + email database | `${XDG_DATA_HOME:-~/.local/share}/phi/phi.db` |
 | Runtime state (pid and log) | `${XDG_STATE_HOME:-~/.local/state}/phi/` |
 | Mail log | `${XDG_STATE_HOME:-~/.local/state}/phi/mail.log` |
 
@@ -24,6 +24,8 @@ Directories are created with mode `0700`, data and state files with `0600`. Test
 - `phi up` loads and validates the entire file before spawning the mail daemon; the daemon repeats validation on start.
 - `services.mail.listen` defaults to `127.0.0.1:8787`. Any non-loopback host requires `services.mail.auth_token_env` or `services.mail.auth_token_file`.
 - Phone line `country` must be a libphonenumber-js supported ISO code; `phone_number` must be a valid E.164 number.
+- `loadConfig` supports `resolveSecrets: false`; CLI `email`/`messages`/`db path` commands use it so local queries work without webhook token env vars, while `phi up` and the daemon resolve every secret.
+- Email indexing settings (maildir, personal/ignored addresses) live in the database via `phi email init`, not in `phi.toml`.
 - Adding an option means changing the schema in `packages/shared/src/config.ts`, consuming it in the owning module, updating this example and the Contracts table in `docs/architecture.md`.
 
 ## Example
@@ -62,7 +64,14 @@ bun run phi -- up
 bun run phi -- status [--json]
 bun run phi -- logs [--lines 50]
 bun run phi -- down
-bun run phi -- db query "<sql>" [--format table|json|csv]
+bun run phi -- messages "verification code" [--source NAME] [--country CC] [--limit 50] [--format table|json|csv]
+bun run phi -- db path
+bun run phi -- email init --maildir ~/Maildir --personal-address me@example.com
+bun run phi -- email index
+bun run phi -- email find "from:alice" [--format plain|json|json2|...]
+bun run phi -- --help              # grouped help; phi email find --help for one command
 ```
+
+`phi messages` and `phi email` never accept raw SQL. For ad-hoc SQL run `sqlite3 "$(bun run phi -- db path)" ...`.
 
 All commands accept `--config PATH`; `PHI_CONFIG` overrides the default config path.

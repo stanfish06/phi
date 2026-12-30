@@ -22,8 +22,8 @@ A core flow is any flow in the end-to-end table below.
 | Docs | agentdoc | doc structure, routing, decision references, TODO markers | `make docs` |
 | Format and lint | oxfmt, oxlint | formatting of `apps/` and `packages/`, unused code, unsafe patterns | `make format-check`, `make lint` |
 | Types | tsc | strict TypeScript across workspace packages | `make typecheck` |
-| Unit | bun test | config loading, E.164 normalization, webhook payload parsing, token comparison, SQLite store and FTS5 query behavior, output formatters | `make unit` |
-| End-to-end | bun test spawning the real CLI and mail daemon | `phi up`, webhook ingestion for both source types, REST query, `phi db query`, `phi status`, `phi down` | `make e2e` |
+| Unit | bun test | config loading, E.164 normalization, webhook payload parsing, token comparison, SQLite store and FTS5 query behavior, Maildir parsing/query/labels/contacts/operations, CLI formatting, structured argument parsing and help output | `make unit` |
+| End-to-end | bun test spawning the real CLI and mail daemon | `phi up`, webhook ingestion for both source types, REST query, `phi messages`, `phi email` init/index/find/view/extract/labels/cfind/move/mkdir/verify, `phi db path`, `phi status`, `phi down`, grouped help | `make e2e` |
 
 `make test` runs all bun test files (unit and end-to-end). `make check` runs docs, format check, lint, typecheck and tests.
 
@@ -31,14 +31,16 @@ A core flow is any flow in the end-to-end table below.
 
 | Flow | Passes when |
 | --- | --- |
-| Message ingest to query | A fixture JSON webhook payload and a fixture form-encoded provider payload are accepted only with valid source tokens; a duplicate idempotency key inserts no new row; REST query returns both rows; `phi db query` returns the same rows |
+| Message ingest to query | A fixture JSON webhook payload and a fixture form-encoded provider payload are accepted only with valid source tokens; a duplicate idempotency key inserts no new row; REST query returns both rows; `phi messages` filtered and full-text queries return the same rows with table/JSON/CSV output |
+| Email index to operations | A fixture Maildir indexes through `phi email init/index`; `find` supports mu query fields, JSON2, plain output and `--analyze`; labels update/list/export/clear/import round-trip; `cfind --format json` resolves contacts; `view`, `extract -a`, `move --flags` and `mkdir` update files and store; unsigned messages make `verify` exit non-zero |
+| CLI help and formatting | `phi --help` prints grouped Services/Messages/Email/Database sections with ANSI codes only on a TTY; `phi email find --help` prints command usage, flags and examples; `NO_COLOR` removes ANSI styling |
 | Declarative bring-up | `phi up` with a fixture `phi.toml` starts the mail daemon on a free loopback port, `phi status` reports `mail running pid=...`, `phi status --json` parses as JSON, `phi logs` contains startup, and `phi down` stops the process |
 | Invalid config rejection | Config unit tests reject missing secrets, invalid countries, invalid E.164 numbers and non-loopback listen addresses without an auth token; server tests reject bad payloads, unknown sources and wrong tokens |
 | Proxy engine lifecycle (planned) | For each installed engine binary, `phi proxy start` yields a running process, `phi proxy check` passes, and `phi proxy stop` leaves no process |
 
 ## Environment
 
-Tests need Bun 1.5 and nothing else. SQLite comes from `bun:sqlite`. Tests use temporary directories for config, database, pid and log files and set temporary `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME`, so they never touch a developer's real state. The CLI end-to-end test binds a free loopback port selected at runtime and cleans up its background mail daemon in a `finally` block.
+Tests need Bun 1.5 and nothing else. SQLite comes from `bun:sqlite`. Tests use temporary directories for config, database, pid and log files and set temporary `HOME`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME` and `XDG_STATE_HOME`, so they never touch a developer's real state. The CLI end-to-end test binds a free loopback port selected at runtime and cleans up its background mail daemon in a `finally` block. Email integration tests use a temporary Maildir, config and XDG directories and pass `NO_COLOR=1` so assertions match plain text. `pdftotext` and `gpg` are optional; tests cover missing-tool behavior without requiring either binary.
 
 ## Rules
 
