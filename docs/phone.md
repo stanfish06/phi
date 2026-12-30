@@ -1,6 +1,6 @@
 # Phone
 
-Cheap ways to obtain phone numbers for service registrations by country, and how each route feeds into phi's `virtual-phone` and `iphone` sources.
+Cheap ways to obtain phone numbers for service registrations by country, and how each route feeds into phi's `webhook` phone-line sources.
 
 ## Cheap number routes
 
@@ -118,24 +118,24 @@ Local prepaid SIM/eSIM payment is handled in country: carrier app/store, local d
 One `[mail.sources.<name>]` entry per number. Example for a US virtual number fed by an activation provider's API or a reusable number provider webhook:
 
 ```toml
-[mail.sources.virtual-us]
-type = "virtual-phone"
+[mail.sources.us-number]
+# type = "webhook"  # optional; webhook is the built-in source type
 country = "US"
 phone_number = "+12025550124"
-token_env = "PHI_VIRTUAL_US_TOKEN"
+token_env = "PHI_US_NUMBER_TOKEN"
 ```
 
 Activation marketplaces return codes through their HTTP APIs; poll or subscribe through the provider and post each message to phi:
 
 ```bash
-curl -X POST "http://127.0.0.1:8787/api/hooks/sms/virtual-us?token=$PHI_VIRTUAL_US_TOKEN" \
+curl -X POST "http://127.0.0.1:8787/api/hooks/sms/us-number?token=$PHI_US_NUMBER_TOKEN" \
   -H 'content-type: application/json' \
   -d '{"id":"5sim:activation-12345","from":"Google","to":"+12025550124","text":"G-123456","timestamp":"2026-01-03T04:05:06Z"}'
 ```
 
 - Use the provider activation id as `id` so retries dedupe on `(line_id, provider_message_id)`.
 - `from` can be a service name or sender id; non-number senders store in `from_raw` with `from_e164` null.
-- Reusable numbers with inbound webhooks can post directly if they can send JSON or form data to `POST /api/hooks/sms/<source>?token=<token>`; the current adapter authenticates with the per-line token.
+- Any gateway (iPhone automation, Android app, modem, virtual provider, CPaaS) can post directly if it can send JSON or form data to `POST /api/hooks/sms/<source>?token=<token>`; the generic adapter authenticates with the per-line token and accepts common field aliases.
 - 5SIM API docs: `https://5sim.net/docs`; public prices: `https://5sim.net/v1/guest/prices?product=<service>`; Grizzly API docs: `https://grizzlysms.com/docs`; OnlineSIM API: `https://onlinesim.io/api`.
 
 Query across countries:

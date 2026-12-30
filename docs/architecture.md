@@ -21,13 +21,13 @@ flowchart TB
     config["phi.toml"] --> cli["phi CLI (apps/cli)"]
     cli --> supervisor["process supervisor (pid + logs)"]
     supervisor --> mail["apps/mail daemon"]
-    phone["iPhone shortcut / virtual phone provider"] -->|"POST /api/hooks/sms/<source>?token=..."| mail
+    gateway["SMS gateway: Android app, iPhone automation, modem, virtual number or CPaaS"] -->|"POST /api/hooks/sms/<source>?token=..."| mail
     mail --> db[("SQLite phi.db with FTS5")]
     api["REST API (loopback)"] --- mail
     cli -->|"read-only query"| db
 ```
 
-Phone lines terminate at an iPhone forwarding automation or a virtual phone provider and reach the mail daemon over HTTP. For remote lines, the webhook path goes through a TLS reverse proxy or tunnel; see `docs/deploy-remote.md`.
+A line is a phone number plus a country and token. Any gateway that terminates that number (Android SMS app, iPhone automation, serial modem, virtual number provider or CPaaS) feeds the line by posting a webhook to the mail daemon. For remote gateways, the webhook path goes through a TLS reverse proxy or tunnel; see `docs/deploy-remote.md`.
 
 ## Modules
 
@@ -60,7 +60,7 @@ Every value crossing a process or package boundary is typed once in `packages/sh
 
 The message database uses SQLite in WAL mode with a 5 second busy timeout. Tables:
 
-- `lines`: one row per enabled `[mail.sources.<name>]` entry with `id`, `kind` (`iphone` or `virtual-phone`), `country` (ISO 3166-1 alpha-2), `phone_e164`, optional `device_id`, `sim_slot`, `carrier`, `enabled`, `updated_at`.
+- `lines`: one row per enabled `[mail.sources.<name>]` entry with `id`, `kind` (`webhook`), `country` (ISO 3166-1 alpha-2), `phone_e164`, optional `device_id`, `sim_slot`, `carrier`, `enabled`, `updated_at`.
 - `messages`: `id`, `channel` (`sms`), `line_id` referencing `lines`, `provider_message_id`, `direction` (`inbound`), `from_e164`, `from_raw`, `to_e164`, `body`, `received_at` (epoch milliseconds UTC), `raw_payload` JSON text, `created_at`; unique index on `(line_id, provider_message_id)`.
 - `messages_fts`: external-content FTS5 table over `messages` indexing `body`, `from_e164`, `to_e164` with the `trigram` tokenizer and triggers keep it synchronized on insert, update and delete. Trigram matching supports substring and CJK search; terms shorter than three characters fall back to `LIKE`.
 
@@ -72,14 +72,13 @@ The message database uses SQLite in WAL mode with a 5 second busy timeout. Table
 
 A webhook arrives at `POST /api/hooks/sms/<source>`. The server resolves the source from enabled config, checks the per-source token from `Authorization: Bearer`, `X-Phi-Token` or the `token` query parameter, then parses the payload according to the source type:
 
-- `iphone`: JSON from an iOS Shortcuts automation or Fwrd. Accepts `content`/`text`/`message`/`body`, optional `sender`/`from`, optional `date`/`timestamp`, and a message id from `Idempotency-Key` or the payload; if no id is present, the SHA-256 of the raw body is the provider message id.
-- `virtual-phone`: JSON or `application/x-www-form-urlencoded`. Accepts common `from`/`sender`, `to`/`recipient`, `body`/`text`/`message`, `id`/`MessageSid`, and timestamp field names; missing recipient defaults to the line's `phone_number`.
+- `webhook`: JSON or `application/x-www-form-urlencoded` posted by any SMS gateway. Body keys: `body`/`text`/`message`/`content`/`textMessage`. Sender keys: `from`/`sender`/`phoneNumber`/`msisdn`. Recipient keys: `to`/`recipient`/`destination`. Id keys: `id`/`messageId`/`message_id`/`MessageSid`/`SmsSid`/`smsId`/`sid`; the `Idempotency-Key` header takes precedence. Timestamp keys: `receivedAt`/`timestamp`/`date`/`DateSent`/`sentTime`/`time`. Missing id falls back to the SHA-256 of the raw body; missing recipient defaults to the line's `phone_number`. Lookup is case-insensitive.
 
 Sender numbers are normalized to E.164 with the line's country as the default region; non-number senders (short codes, alphanumeric IDs) stay in `from_raw` with `from_e164` null. Inserts use `ON CONFLICT (line_id, provider_message_id) DO NOTHING`, so retries and replays return the existing row with `deduped: true`.
 
 ```mermaid
 sequenceDiagram
-    participant G as phone gateway (iPhone or virtual provider)
+    participant G as SMS gateway (Android, iPhone, modem, virtual number or CPaaS)
     participant M as apps/mail
     participant D as SQLite phi.db
     G->>M: POST /api/hooks/sms/<source> + token
@@ -142,7 +141,7 @@ phi runs as a single local user. Data and state directories are created with mod
 - The REST API and webhook routes bind `127.0.0.1` by default. Any non-loopback `services.mail.listen` requires `services.mail.auth_token_env` or `auth_token_file`, which protects `/health` and `/messages` with a bearer token; remote lines should reach the webhook path through a TLS reverse proxy or SSH tunnel as described in `docs/deploy-remote.md`.
 - Each phone source requires its own token from `token_env` or `token_file`; comparisons hash both values and use a timing-safe compare. The token may be sent as `Authorization: Bearer`, `X-Phi-Token`, or `?token=` because iOS forwarding apps such as Fwrd only let the user configure the URL.
 - `phi.toml` names environment variables or file paths, never secret values. Config loading runs in both CLI and daemon; both reject missing or empty secrets before starting.
-- Webhook bodies are capped at 1 MiB and must be valid JSON, or form encoding for `virtual-phone`; invalid payloads return 400 and are not stored. Structured logs record source, message id and dedupe status without message bodies.
+- Webhook bodies are capped at 1 MiB and must be valid JSON or form encoding; invalid payloads return 400 and are not stored. Structured logs record source, message id and dedupe status without message bodies.
 - Engine processes that need TUN or privileged ports (dae, sing-box TUN) will need root or `CAP_NET_ADMIN`; phi reports missing capabilities instead of elevating privileges.
 
 ## Observability
@@ -173,7 +172,7 @@ Operators ask: is the mail daemon up, what lines are configured, and which phone
 
 ## Open questions
 
-1. Which additional phone adapters follow `iphone` and `virtual-phone`: SMS Gateway for Android, Textbee, Twilio/Telnyx/Plivo inbound webhooks, or serial modem AT Gateway? Provider coverage is in `docs/mail-phone-messages.md`.
+1. Which specialized phone adapters follow the generic `webhook` source: SMS Gateway for Android, Textbee, Twilio/Telnyx/Plivo inbound webhooks, or serial modem AT Gateway? Provider coverage is in `docs/mail-phone-messages.md`.
 2. When do MMS attachments, RCS bridges and iMessage bridges enter the schema, and should attachments live in SQLite blobs or files under the data directory?
 3. Which proxy engine is implemented first, and how much of each engine's config surface should the shared model expose in the first version?
 4. Which remote transport should be built once local flows work: SSH plus systemd units, or a container image?

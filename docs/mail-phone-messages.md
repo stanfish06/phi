@@ -42,26 +42,32 @@ These China APIs deliver replies to business SMS sent under an approved signatur
 
 ## Recommendation
 
-Ship phone messages as webhook source adapters in `apps/mail` with a line-centric, multi-country model. The first implementation supports two source types:
+Phone ingestion is number-centric: a line is a phone number, and any gateway holding or terminating that number posts messages to phi over one webhook contract. The first implementation has one device-agnostic source type, `webhook`; the gateway is interchangeable:
 
-1. `iphone`: JSON posted by Fwrd, an iOS Shortcuts automation or another iPhone forwarder. Accepted fields: `content`/`text`/`message`/`body`, optional `sender`/`from`, optional `date`/`timestamp`/`receivedAt`; message id from `Idempotency-Key` or payload id, else SHA-256 of the raw body.
-2. `virtual-phone`: JSON or `application/x-www-form-urlencoded` posted by a virtual number provider or forwarder. Accepted fields: `from`/`sender`/`phoneNumber`/`msisdn`, `to`/`recipient`, `body`/`text`/`message`/`content`/`textMessage`, `id`/`messageId`/`MessageSid`/`SmsSid`/`smsId`, timestamp fields. Missing `to` defaults to the line number.
+1. iPhone: Fwrd or a Shortcuts automation posts JSON (`content`/`text`, optional `sender`/`from`, optional `date`/`timestamp`/`receivedAt`).
+2. Android: SMS Gateway for Android, Textbee or SmsForwarder posts JSON or form data (`message`, `sender`, `recipient`, `messageId`, `receivedAt` or equivalent aliases).
+3. Serial modem: AT Gateway or Gammu `RunOnReceive` posts the same JSON/form fields.
+4. Virtual number or CPaaS: provider inbound webhook posts JSON/form fields (`From`/`To`/`Body`/`MessageSid`/`DateSent` etc.).
 
-Additional adapters (SMS Gateway for Android, Textbee, serial modem AT Gateway/Gammu, CPaaS inbound webhooks) attach as new source types and parsers in `apps/mail/src/adapters.ts` while sharing the line and message schema. MMS attachments, RCS and iMessage are later schema additions; the raw webhook payload is stored in `messages.raw_payload` now.
+Accepted fields are case-insensitive aliases:
+- body: `body`, `text`, `message`, `content`, `textMessage`
+- sender: `from`, `sender`, `phoneNumber`, `msisdn`
+- recipient: `to`, `recipient`, `destination` (missing recipient defaults to the line number)
+- id: `Idempotency-Key` header, then `id`, `messageId`, `message_id`, `MessageSid`, `SmsSid`, `smsId`, `sid`; missing id falls back to SHA-256 of the raw body
+- timestamp: `receivedAt`, `received_at`, `timestamp`, `date`, `DateSent`, `sentTime`, `time`
 
 Implementation:
 
-- Route `POST /api/hooks/sms/<source>` resolves the enabled source from config, verifies the per-source token from `Authorization: Bearer`, `X-Phi-Token` or `?token=`, rejects bodies over 1 MiB, then parses and inserts.
-- Source tokens come from `token_env` or `token_file`; comparisons are timing-safe. Provider-specific HMAC verification is added per future adapter.
-- Normalized messages use `channel = "sms"` and dedupe key `(line_id, provider_message_id)`; repeated webhooks return the existing row with `deduped: true`.
-- The REST API stays loopback by default. Remote phone lines post to the webhook path through a TLS reverse proxy or tunnel; see `docs/deploy-remote.md`.
-- The response is written after the SQLite insert commits; payloads are rejected before storage on parse or auth failure.
+- `[mail.sources.<name>]` declares a line with `country`, E.164 `phone_number`, optional `type = "webhook"`, and a token from `token_env` or `token_file`.
+- `POST /api/hooks/sms/<source>` resolves the enabled source, verifies the token from `Authorization: Bearer`, `X-Phi-Token` or `?token=`, rejects bodies over 1 MiB, parses JSON or form data, normalizes the sender and inserts with dedupe `(line_id, provider_message_id)`.
+- Additional provider-specific types can add HMAC/signature verification or history backfill while the line and message schema stay fixed.
+- The REST API stays loopback by default. Remote gateways post to the webhook path through a TLS reverse proxy or tunnel; see `docs/deploy-remote.md`.
 
 ## Multi-country model
 
-A line is one phone number in one country, fed by one source. One host holds many lines across countries.
+A line is one phone number in one country. One host holds many lines across countries; each line has its own token and one gateway.
 
-- `lines` table: `id` (source config name), `kind` (`iphone` or `virtual-phone`), `country` (ISO 3166-1 alpha-2), `phone_e164`, optional `device_id`, `sim_slot`, `carrier`, `enabled`, `updated_at`. Multiple lines can share a device or a country.
+- `lines` table: `id` (source config name), `kind` (`webhook`), `country` (ISO 3166-1 alpha-2), `phone_e164`, optional `device_id`, `sim_slot`, `carrier`, `enabled`, `updated_at`. Multiple lines can share a device or a country.
 - `messages` table: `id`, `channel` (`sms`), `line_id`, `provider_message_id`, `direction`, `from_e164`, `from_raw`, `to_e164`, `body`, `received_at` (epoch ms UTC), `raw_payload`, `created_at`; unique on `(line_id, provider_message_id)`.
 - `messages_fts` external-content FTS5 table over `body`, `from_e164`, `to_e164` using the trigram tokenizer; triggers keep it synchronized. Substring and CJK terms of three or more characters use the index; shorter terms fall back to `LIKE`.
 - Sender numbers are normalized with `libphonenumber-js` to E.164 at ingestion using the line's `country` as default region for national-format input. Non-number senders (short codes, alphanumeric IDs) store in `from_raw` with `from_e164` null. The message's country comes from its line, not the sender prefix.
@@ -69,26 +75,25 @@ A line is one phone number in one country, fed by one source. One host holds man
 Source configuration in `phi.toml`:
 
 ```toml
-[mail.sources.iphone]
-type = "iphone"
+[mail.sources.us-line]
+type = "webhook"
 country = "US"
 phone_number = "+12025550123"
-token_env = "PHI_IPHONE_TOKEN"
-# device_id = "my-iphone"
+token_env = "PHI_US_TOKEN"
+# device_id = "gateway-1"
 
-[mail.sources.virtual-cn]
-type = "virtual-phone"
+[mail.sources.cn-line]
+type = "webhook"
 country = "CN"
 phone_number = "+8613800138000"
-token_env = "PHI_VIRTUAL_TOKEN"
-# device_id = "provider-device-id"
+token_env = "PHI_CN_TOKEN"
 ```
 
 Multi-country deployment:
 
-- Local host: the iPhone automation or virtual provider posts to `http://127.0.0.1:8787/api/hooks/sms/<source>?token=<token>`; Fwrd cannot set headers, so the URL carries the token.
-- Remote line in another country: expose only `/api/hooks/sms/<source>` through HTTPS (reverse proxy or tunnel) and keep one source per line so tokens and country stay separate.
-- The iOS shortcut payload has no separate recipient; `to_e164` is the configured line number. Virtual phone payloads may carry `to`, which is normalized against the line country.
+- Local host: any gateway posts to `http://127.0.0.1:8787/api/hooks/sms/<source>?token=<token>`; gateways that support headers can send `Authorization: Bearer <token>`.
+- Remote line in another country: expose only `/api/hooks/sms/<source>` through HTTPS (reverse proxy or tunnel); keep one source per line so tokens and country stay separate.
+- The webhook payload may omit recipient; `to_e164` defaults to the configured line number. If present, `to` is normalized against the line country.
 - Keep tokens per source in env variables or `0600` files. Structured logs include source, message id and dedupe status without message bodies.
 - Store times in UTC. Payload timestamps accept ISO 8601 strings, Unix seconds, Unix milliseconds and numeric strings.
 

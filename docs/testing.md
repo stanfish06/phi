@@ -31,7 +31,7 @@ A core flow is any flow in the end-to-end table below.
 
 | Flow | Passes when |
 | --- | --- |
-| Message ingest to query | A fixture iPhone JSON webhook and a fixture virtual-phone form webhook are accepted only with valid source tokens; a duplicate idempotency key inserts no new row; REST query returns both rows; `phi db query` returns the same rows |
+| Message ingest to query | A fixture JSON webhook payload and a fixture form-encoded provider payload are accepted only with valid source tokens; a duplicate idempotency key inserts no new row; REST query returns both rows; `phi db query` returns the same rows |
 | Declarative bring-up | `phi up` with a fixture `phi.toml` starts the mail daemon on a free loopback port, `phi status` reports `mail running pid=...`, `phi status --json` parses as JSON, `phi logs` contains startup, and `phi down` stops the process |
 | Invalid config rejection | Config unit tests reject missing secrets, invalid countries, invalid E.164 numbers and non-loopback listen addresses without an auth token; server tests reject bad payloads, unknown sources and wrong tokens |
 | Proxy engine lifecycle (planned) | For each installed engine binary, `phi proxy start` yields a running process, `phi proxy check` passes, and `phi proxy stop` leaves no process |

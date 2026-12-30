@@ -78,13 +78,14 @@ Consequences: Local setup needs only Bun and the chosen engine binaries. `deploy
 
 ## D6. Phone messages arrive through token-authenticated per-line webhooks
 
-Context: A physical iPhone has no local SMS API; iOS forwarding apps and Shortcuts automations post received messages to an HTTP endpoint. Virtual phone providers and number services also deliver inbound messages over webhooks. The first implementation needs both without building carrier integrations into phi.
+Context: An SMS is delivered to a phone number; the SIM can live in an Android phone, an iPhone, a serial modem, or a virtual/CPaaS number. Each of those gateways can post received messages to an HTTP endpoint, while phi should not tie a line to one device class or carrier integration.
 
-Decision: Each phone line is a configured webhook source with a `type` (`iphone` or `virtual-phone`), `country`, E.164 `phone_number`, and a token from `*_env` or `*_file`. `apps/mail` exposes `POST /api/hooks/sms/<source>`, verifies the source token from `Authorization: Bearer`, `X-Phi-Token` or `?token=`, normalizes the payload, and inserts a deduplicated message row referencing the line. `iphone` parses iOS Shortcuts/Fwrd JSON (`content`/`text`, optional `sender`, optional `Idempotency-Key`); `virtual-phone` parses common JSON and form-encoded fields.
+Decision: Each phone line is a `[mail.sources.<name>]` entry with optional `type = "webhook"` (the only built-in type), `country`, E.164 `phone_number`, and a token from `*_env` or `*_file`. `apps/mail` exposes `POST /api/hooks/sms/<source>`, verifies the source token from `Authorization: Bearer`, `X-Phi-Token` or `?token=`, parses JSON or form-encoded payloads with case-insensitive field aliases, normalizes the sender, and inserts a deduplicated message row referencing the line. Any gateway that can POST to the URL feeds the line.
 
 Alternatives:
 
-- Per-provider polling daemons: require provider credentials and API-specific history models before the local webhook path works, and iPhone has no polling API.
-- Built-in GSM hardware control: requires serial modem ownership and AT-command drivers, while an iPhone or virtual provider already terminates the carrier link.
+- Per-provider source types (`iphone`, `virtual-phone`): couples line config to one device or provider payload shape and duplicates the same webhook parser.
+- Per-provider polling daemons: require provider credentials and provider-specific history models, and a physical SIM's messages are not exposed through an API.
+- Built-in GSM hardware control: requires serial modem ownership and AT-command drivers inside phi, while Android/iPhone/virtual providers already terminate the carrier link.
 
-Consequences: Every phone line needs an inbound HTTP path; local usage targets loopback, and remote gateways need a TLS reverse proxy or tunnel. Adding providers means adding a payload adapter while the line and message schema stays fixed. Token auth is per source; provider-specific HMAC verification is added when an adapter needs it.
+Consequences: Every phone line needs an inbound HTTP path; local usage targets loopback, and remote gateways need a TLS reverse proxy or tunnel. Gateways with custom headers can send the token as a header; URL-only senders use the query parameter. Provider-specific HMAC/signature verification and history backfill are added as adapters while the line and message schema stays fixed.

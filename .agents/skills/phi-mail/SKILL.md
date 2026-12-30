@@ -1,6 +1,6 @@
 ---
 name: phi-mail
-description: Configure and query phi phone message ingestion: iphone and virtual-phone webhook sources, REST API, SQLite schema and direct db queries. Use when configuring phone sources, editing apps/mail, or querying stored messages.
+description: Configure and query phi phone message ingestion: generic webhook line sources, REST API, SQLite schema and direct db queries. Use when configuring phone sources, editing apps/mail, or querying stored messages.
 ---
 
 # Mail and message indexing
@@ -9,12 +9,17 @@ description: Configure and query phi phone message ingestion: iphone and virtual
 
 ## Sources
 
-Sources are configured as `[mail.sources.<name>]` with a `type` that selects a parser in `apps/mail/src/adapters.ts`.
+Sources are configured as `[mail.sources.<name>]`; each table is one phone number fed by a webhook gateway. The built-in `type` is `webhook` (optional in config) and accepts JSON or `application/x-www-form-urlencoded` from any gateway: Android SMS apps, iPhone Shortcuts/Fwrd, serial modems, virtual number providers, CPaaS callbacks.
 
-| Type | Input | Required fields | Notes |
-| --- | --- | --- | --- |
-| `iphone` | JSON POST from Fwrd, iOS Shortcuts or another iPhone forwarder | `country`, `phone_number`, `token_env` or `token_file` | Reads `content`/`text`/`message`/`body`, optional `sender`/`from`, optional `date`/`timestamp`/`receivedAt`; id from `Idempotency-Key` or payload id, else SHA-256 of raw body |
-| `virtual-phone` | JSON or form-encoded POST from a virtual number provider or forwarder | `country`, `phone_number`, `token_env` or `token_file` | Reads common field names: `from`/`sender`, `to`/`recipient`, `body`/`text`/`message`/`content`, `id`/`MessageSid`/`SmsSid`/`smsId`, timestamp fields; missing recipient defaults to line `phone_number` |
+Field names are case-insensitive aliases:
+
+| Kind | Accepted keys |
+| --- | --- |
+| Body | `body`, `text`, `message`, `content`, `textMessage`, `text_message` (required) |
+| Sender | `from`, `sender`, `from_e164`, `phoneNumber`, `msisdn`, `source` |
+| Recipient | `to`, `recipient`, `to_e164`, `destination` (missing defaults to line `phone_number`) |
+| Id | `Idempotency-Key` header, then `id`, `messageId`, `message_id`, `MessageSid`, `SmsSid`, `smsId`, `sid`; missing falls back to SHA-256 of raw body |
+| Timestamp | `receivedAt`, `received_at`, `timestamp`, `date`, `DateSent`, `sentTime`, `time` (missing defaults to now) |
 
 Rules:
 

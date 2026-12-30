@@ -1,6 +1,6 @@
 ---
 name: phi-config
-description: Write and validate phi.toml for a phi host: mail service, iphone and virtual-phone lines, tokens and XDG paths. Use when configuring phi, changing the config schema in packages/shared/src/config.ts, or adding a config option.
+description: Write and validate phi.toml for a phi host: mail service, webhook phone lines, tokens and XDG paths. Use when configuring phi, changing the config schema in packages/shared/src/config.ts, or adding a config option.
 ---
 
 # phi configuration
@@ -34,24 +34,24 @@ enabled = true
 listen = "127.0.0.1:8787"
 # auth_token_env = "PHI_API_TOKEN"
 
-[mail.sources.iphone]
-type = "iphone"
+[mail.sources.us-line]
+# type = "webhook" # optional; webhook is the built-in source type
 country = "US"
 phone_number = "+12025550123"
-token_env = "PHI_IPHONE_TOKEN"
+token_env = "PHI_US_TOKEN"
+# device_id = "gateway-1"
 
-[mail.sources.virtual-cn]
-type = "virtual-phone"
+[mail.sources.cn-line]
+type = "webhook"
 country = "CN"
 phone_number = "+8613800138000"
-token_env = "PHI_VIRTUAL_TOKEN"
-# device_id = "textbee-device-id"
+token_env = "PHI_CN_TOKEN"
 ```
 
 ## Sections
 
 - `[services.mail]`: `enabled` (default true), `listen`, optional `auth_token_env`/`auth_token_file`.
-- `[mail.sources.<name>]`: one phone line per table; `type` is `iphone` or `virtual-phone`, with `country`, `phone_number`, `token_env`/`token_file`, optional `device_id`, `sim_slot`, `carrier`, `enabled` (default true). Disabled sources are skipped at load and do not require a token.
+- `[mail.sources.<name>]`: one phone line per table; `type` is optional and defaults to `webhook`, with `country`, `phone_number`, `token_env`/`token_file`, optional `device_id`, `sim_slot`, `carrier`, `enabled` (default true). Disabled sources are skipped at load and do not require a token. Device/provider is chosen by whatever gateway posts to `/api/hooks/sms/<name>`.
 
 ## CLI commands
 

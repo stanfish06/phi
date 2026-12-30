@@ -7,23 +7,20 @@ listen = "127.0.0.1:8787"
 # Required when listen is not loopback.
 # auth_token_env = "PHI_API_TOKEN"
 
-# Physical iPhone via iOS Shortcuts / Fwrd forwarding to
-# POST /api/hooks/sms/iphone?token=$PHI_IPHONE_TOKEN
-[mail.sources.iphone]
-type = "iphone"
+# One entry per phone number. Any SMS gateway (Android app, iPhone automation,
+# serial modem, virtual number or CPaaS) posts JSON or form data to
+# POST /api/hooks/sms/<name>?token=$PHI_US_TOKEN
+[mail.sources.us-line]
+# type = "webhook" # optional; webhook is the built-in source type
 country = "US"
 phone_number = "+12025550123"
-token_env = "PHI_IPHONE_TOKEN"
-# device_id = "my-iphone"
+token_env = "PHI_US_TOKEN"
+# device_id = "gateway-1"
+# sim_slot = 1
+# carrier = "carrier-name"
 
-# Virtual phone number / provider webhook to
-# POST /api/hooks/sms/virtual-line?token=$PHI_VIRTUAL_TOKEN
-[mail.sources.virtual-line]
-type = "virtual-phone"
-country = "US"
-phone_number = "+12025550124"
-token_env = "PHI_VIRTUAL_TOKEN"
-
-# [proxy.engines.sing-box]
-# enabled = true
-# binary = "sing-box"
+[mail.sources.cn-line]
+# type = "webhook"
+country = "CN"
+phone_number = "+8613800138000"
+token_env = "PHI_CN_TOKEN"

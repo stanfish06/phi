@@ -8,7 +8,7 @@ Read `docs/architecture.md` (Storage, Flows, Security and permissions) and recor
 
 - src/index.ts: daemon entrypoint and `--config` handling.
 - src/server.ts: `Bun.serve` REST routes, webhook route and token checks.
-- src/adapters.ts: `iphone` and `virtual-phone` payload parsing, phone normalization and token helpers.
+- src/adapters.ts: generic `webhook` payload parsing (JSON/form field aliases), phone normalization and token helpers.
 - src/store.ts: SQLite schema migration, line upsert, deduplicated inserts, FTS5/external-content search and message reads.
 - src/types.ts: internal ingest types.
 
@@ -19,4 +19,4 @@ Read `docs/architecture.md` (Storage, Flows, Security and permissions) and recor
 - Webhook tokens are verified before payload parsing; request bodies are capped at 1 MiB; logs never include message bodies.
 - REST request and response shapes come from `packages/shared`; SQLite row mapping stays here.
 - The API binds `127.0.0.1` by default; a non-loopback listen requires API auth token config.
-- Adding a source type changes `packages/shared/src/config.ts`, adds a parser in `src/adapters.ts`, and updates `.agents/skills/phi-phone-messages/SKILL.md`.
+- The built-in source type is device-agnostic `webhook`; provider-specific adapters change `packages/shared/src/config.ts`, add a parser in `src/adapters.ts`, and update `.agents/skills/phi-phone-messages/SKILL.md`.
