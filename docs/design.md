@@ -12,6 +12,7 @@ Each record states the context, the decision, the alternatives considered and th
 | D6 | Phone messages arrive through token-authenticated per-line webhooks | Per-provider polling daemons and built-in GSM hardware control |
 | D7 | Email mirrors mu's Maildir CLI on SQLite FTS5 instead of Xapian | Reimplementing only a minimal mail fetcher or embedding mu4e |
 | D8 | Grouped colorized CLI with structured queries, no raw SQL passthrough | A flat help screen and `phi db query <sql>` |
+| D9 | Built-in IMAP sync service on Maildir and SQLite | Depending on isync/mbsync or an IMAP library |
 
 ## D1. Use TypeScript on Bun across the monorepo
 
@@ -119,3 +120,19 @@ Alternatives:
 - Adopt a CLI framework or color library: extra dependencies for a small command table; `node:util.parseArgs`-style parsing and hand-written option specs keep startup fast.
 
 Consequences: Help is longer but scanned by group; command-specific usage is available with `phi <command> --help`; scripts get stable table/CSV/JSON output from structured queries. The command parser is local to `apps/cli` and must stay in sync with the help table.
+
+
+## D9. Built-in IMAP sync service on Maildir and SQLite
+
+Context: Email reaches phi through Maildir files today. Gmail and other IMAP servers need to pull messages and flags into that Maildir without relying on an external sync binary, while keeping the existing mu-style commands and one SQLite file. The project goal is to stay independent of external tools where a focused implementation is practical; proxy engines remain external because protocol and OS-surface maintenance is much larger.
+
+Decision: Implement a small IMAP4rev1 client and sync loop inside `apps/mail/src/imap/`: implicit TLS by default via `node:tls`, `LOGIN` with an app password from `password_env`/`password_file`, `SELECT`, `UID FETCH` with `BODY.PEEK[]` and `UID FLAGS`, and `LOGOUT`. Configure accounts in `[mail.accounts.<name>]`. Store folder sync state in `email_imap_folders` and UID-to-file mappings in `email_imap_messages`. Write fetched messages atomically as Maildir files with `imap-<uid>:2,<flags>` names, then reuse the existing indexer. Reconcile server flags by renaming files and updating `email_messages.path` in place so row ids and labels survive. `phi email sync` runs one pass; the mail daemon polls enabled accounts using `poll_interval_seconds`.
+
+Alternatives:
+
+- Require `isync`/`mbsync` or `offlineimap`: quick to wire for a test, but adds an external binary and a second configuration/state path for a sync job phi can own.
+- Pull through a third-party IMAP library: another dependency and less control over the small command subset; `node:tls` plus a response/literal parser is enough for `LOGIN`/`SELECT`/`UID FETCH`.
+- Fetch directly into SQLite without Maildir files: diverges from mu's file-backed model and breaks `view`, `extract`, `move` and file-source indexing.
+- Implement full two-way sync, IDLE and OAuth2 up front: much larger scope; app passwords and periodic polling cover the first real Gmail test.
+
+Consequences: Gmail sync needs only Bun plus an app password; no `isync` binary or Xapian dependency. Schema increments to version 3 with two IMAP state tables. Current limits are explicit: one-way server-to-local sync, remote expunges not removed locally, local moves/flags not pushed, polling instead of `IDLE`, and no OAuth2/XOAUTH2 or QRESYNC yet. The literal parser and command subset are covered by in-process fake IMAP tests plus one live Gmail pass.

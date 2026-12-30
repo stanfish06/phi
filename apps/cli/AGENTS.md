@@ -10,7 +10,7 @@ Read `docs/architecture.md` (Deployment, Modules, Flows, Failure handling), reco
 - src/help.ts: grouped help text, per-command usage/flags/examples and TTY-aware ANSI styling.
 - src/format.ts: shared ANSI color helpers and table/CSV/JSON formatters.
 - src/messages.ts: `phi messages` option parsing and read-only phone query output.
-- src/email-cli.ts: `phi email <init|index|find|view|extract|mkdir|add|remove|move|labels|cfind|info|verify>` argument parsing over `@phi/mail`.
+- src/email-cli.ts: `phi email <init|index|sync|find|view|extract|mkdir|add|remove|move|labels|cfind|info|verify>` argument parsing over `@phi/mail`; `sync` loads config with `resolveSecrets: "accounts"`.
 - src/supervisor.ts: spawn detached mail daemon, health polling, pid/log handling and stop logic.
 
 ## Rules

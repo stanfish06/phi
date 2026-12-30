@@ -24,3 +24,17 @@ token_env = "PHI_US_TOKEN"
 country = "GB"
 phone_number = "+442079460958"
 token_env = "PHI_GB_TOKEN"
+
+# Optional IMAP account. The mail daemon polls it on startup and every
+# poll_interval_seconds; `phi email sync <name>` runs one pass manually.
+# Requires `phi email init --maildir <path>` first.
+# [mail.accounts.gmail]
+# host = "imap.gmail.com"
+# port = 993
+# tls = true
+# username = "you@gmail.com"
+# password_env = "PHI_GMAIL_APP_PASSWORD" # or password_file = "gmail.pass"
+# maildir = "gmail"
+# folders = ["INBOX"]
+# poll_interval_seconds = 60
+# enabled = true

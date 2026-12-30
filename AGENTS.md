@@ -19,7 +19,7 @@ Project skills live in `.agents/skills/` (mirrored into `.claude/skills/`); pref
 - `agentdoc`: doc layout, decision records and `agentdoc` commands.
 - `phi-config`: `phi.toml` sections, secret references, XDG paths and lifecycle commands.
 - `phi-mail`: phone/SMS source configuration, REST API and `phi messages` database queries.
-- `phi-email`: mu-compatible Maildir email indexing, query language and `phi email` commands.
+- `phi-email`: mu-compatible Maildir email indexing, built-in IMAP sync, query language and `phi email` commands.
 - `phi-phone-messages`: multi-country phone/SMS source adapters, webhook verification and provider selection.
 - `phi-proxy-engines`: sing-box, clash/mihomo, xray and dae adapter commands, probes and permissions.
 - `phi-deploy`: local setup and remote deployment requirements.
