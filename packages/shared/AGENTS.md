@@ -6,16 +6,14 @@ Read `docs/architecture.md` (Contracts, Storage) and records D1, D3 and D4 in `d
 
 ## Layout
 
-Planned layout, created with the first package:
-
-- src/config.ts: schema and parser for `phi.toml`, including secret references (`*_env`, `*_file`).
-- src/mail-api.ts: route paths, query parameters and JSON payloads for the mail REST API.
-- src/proxy.ts: `ProxyEngine` adapter interface.
-- src/status.ts: `ServiceStatus` and shared error types.
+- src/config.ts: `phi.toml` schema, secret references (`*_env`, `*_file`), listen parsing and config loading.
+- src/phone.ts: E.164 line validation and sender normalization with libphonenumber-js.
+- src/mail-api.ts: message, query and health payload types for the mail REST API.
+- src/status.ts: `ServiceStatus` used by CLI lifecycle commands.
 
 ## Rules
 
-- This package has no IO, process spawning or database access; it only defines types, schemas and pure helpers (D1).
+- No database access or process spawning; config loading reads config and secret files only (D1).
 - Every value crossing a package or process boundary is defined here first and imported by both sides.
 - Secret fields accept only an environment variable name or file path, never an inline value.
 - A contract change updates the Contracts table in `docs/architecture.md` and the config example in `.agents/skills/phi-config/SKILL.md`.

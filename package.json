@@ -1,0 +1,22 @@
+{
+  "name": "phi",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "scripts": {
+    "phi": "bun apps/cli/src/index.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
+    "lint": "oxlint apps packages",
+    "format": "oxfmt --write apps packages",
+    "format:check": "oxfmt --check apps packages"
+  },
+  "devDependencies": {
+    "@types/bun": "latest",
+    "oxfmt": "latest",
+    "oxlint": "latest",
+    "typescript": "latest"
+  }
+}
