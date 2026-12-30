@@ -33,7 +33,7 @@ Consequences: One lockfile, one runtime, and shared types imported directly betw
 
 Context: The mail daemon and up to four proxy engines run as separate processes. Starting, stopping and checking them through separate tools or shell scripts would duplicate pid and status handling.
 
-Decision: `apps/cli` is the only user-facing control entrypoint. It provides `phi up`, `phi down`, `phi status`, `phi proxy start|stop|check`, and mail query commands. `apps/proxy` exposes adapter and supervision logic as a library used by the CLI. Daemon process state lives under the phi state directory.
+Decision: `apps/cli` is the only user-facing control entrypoint. It provides `phi up [all|messages|email]`, `phi down [all|messages|email]`, `phi status [--watch]` (per-service status with optional continuous monitoring), `phi proxy start|stop|check`, and mail query commands. `apps/proxy` exposes adapter and supervision logic as a library used by the CLI. Daemon process state lives under the phi state directory.
 
 Alternatives:
 

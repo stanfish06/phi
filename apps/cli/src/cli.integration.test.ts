@@ -74,14 +74,41 @@ token_env = "PHI_TEST_CN_TOKEN"
     };
     const configArgs = ["--config", configPath];
     try {
-      const up = await runCli(["up", ...configArgs], env);
+      const up = await runCli(["up", "messages", ...configArgs], env);
       expect(up.code).toBe(0);
-      expect(up.stdout).toContain("mail running pid=");
+      expect(up.stdout).toMatch(/messages\s+running\s+pid=\d+/);
       expect(up.stdout).toContain(`listening http://127.0.0.1:${port}`);
 
       const status = await runCli(["status", ...configArgs], env);
       expect(status.code).toBe(0);
-      expect(status.stdout.trim()).toMatch(/^mail running pid=\d+$/);
+      expect(status.stdout).toMatch(
+        /messages\s+running\s+pid=\d+\s+http:\/\/127\.0\.0\.1:\d+ sources=2/,
+      );
+      expect(status.stdout).toMatch(/email\s+stopped\s+not started/);
+
+      const watchProc = Bun.spawn(
+        [process.execPath, cliEntry, "status", "--watch", "--interval", "1", ...configArgs],
+        { env: { ...process.env, ...env }, stdout: "pipe", stderr: "pipe" },
+      );
+      const reader = watchProc.stdout.getReader();
+      const decoder = new TextDecoder();
+      let watchOutput = "";
+      const deadline = Date.now() + 3000;
+      while (!watchOutput.includes("messages") && Date.now() < deadline) {
+        const chunk = await Promise.race([
+          reader.read(),
+          new Promise<{ value?: undefined; done: true }>((resolve) =>
+            setTimeout(() => resolve({ done: true }), 500),
+          ),
+        ]);
+        if (chunk.value) watchOutput += decoder.decode(chunk.value, { stream: true });
+        if (chunk.done) break;
+      }
+      watchProc.kill("SIGINT");
+      await watchProc.exited;
+      expect(watchOutput).toContain("messages");
+      expect(watchOutput).toContain("email");
+      expect(watchOutput).toMatch(/^# 20/);
 
       const usLine = await fetch(`http://127.0.0.1:${port}/api/hooks/sms/us-line?token=us-secret`, {
         method: "POST",
@@ -178,13 +205,33 @@ token_env = "PHI_TEST_CN_TOKEN"
 
       const statusJson = await runCli(["status", "--json", ...configArgs], env);
       expect(statusJson.code).toBe(0);
-      expect(JSON.parse(statusJson.stdout)).toMatchObject({ name: "mail", state: "running" });
+      const parsedStatus = JSON.parse(statusJson.stdout) as Array<{
+        name: string;
+        state: string;
+        detail?: string;
+      }>;
+      expect(parsedStatus).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: "messages", state: "running" }),
+          expect.objectContaining({ name: "email", state: "stopped", detail: "not started" }),
+        ]),
+      );
+
+      const upAll = await runCli(["up", "all", ...configArgs], env);
+      expect(upAll.code).toBe(0);
+      expect(upAll.stdout).toMatch(/messages\s+running/);
+      expect(upAll.stdout).toMatch(/email\s+stopped\s+no IMAP accounts configured/);
+      const downMessages = await runCli(["down", "messages", ...configArgs], env);
+      expect(downMessages.code).toBe(0);
+      expect(downMessages.stdout).toMatch(/messages\s+stopped\s+not started/);
+      expect(downMessages.stdout).toMatch(/email\s+stopped/);
     } finally {
-      await runCli(["down", ...configArgs], env);
+      await runCli(["down", "all", ...configArgs], env);
     }
 
     const after = await runCli(["status", ...configArgs], env);
-    expect(after.stdout.trim()).toBe("mail stopped");
+    expect(after.stdout).toMatch(/messages\s+stopped/);
+    expect(after.stdout).toMatch(/email\s+stopped/);
 
     const logs = await runCli(["logs", "--lines", "5", ...configArgs], env);
     expect(logs.code).toBe(0);

@@ -7,7 +7,7 @@ description: Use phi's SQLite email store and CLI to import/sync messages, searc
 
 Email lives only in SQLite: `email_messages.raw` holds raw RFC 822 bytes, parsed fields/flags/folder/IMAP identity are columns, labels/contacts/parts/FTS are in the same `phi.db`. No Maildir files are read or written (D10). `apps/mail/src/imap/` is phi's IMAP client/sync loop (D9). `phi email` exposes query/operations/export. Full reference: `docs/mail-email.md`; decisions D7, D9, D10, D11.
 
-Local commands use `resolveSecrets:false`; `email sync` uses `"accounts"`. Daemon not required.
+Local commands use `resolveSecrets:false`; `email sync` uses `"accounts"`.
 
 ## Workflow
 
@@ -21,7 +21,7 @@ bun run phi -- email export "from:alice" --format md --output ./out/
 bun run phi -- email index                      # reparse stored raw blobs
 ```
 
-`email init` sets personal/ignored addresses, size/batch, ngram/extractor flags; `--reinit` clears rows+sync state. `email init`/`add`/`index` never require `--maildir`; `email mkdir`, `links` formats and file-path move removed. `db://email/<id>` is the stable message ref (`path` field / `-f l`); `maildir` field and `maildir:` queries are logical folder paths (`/gmail/INBOX`, `/imported`). `email add` stores under `/imported`; `email remove` takes ids/refs; `email move ID [FOLDER] --flags ...` updates DB columns; `email export` accepts ids or a query.
+`phi up email` enables daemon polling; `phi down email` stops it. `email init` sets personal/ignored addresses, size/batch, ngram/extractor flags; `--reinit` clears rows+sync state. `email init`/`add`/`index` never require `--maildir`; `email mkdir`, `links` formats and file-path move removed. `db://email/<id>` is the stable message ref (`path` field / `-f l`); `maildir` field and `maildir:` queries are logical folder paths (`/gmail/INBOX`, `/imported`). `email add` stores under `/imported`; `email remove` takes ids/refs; `email move ID [FOLDER] --flags ...` updates DB columns; `email export` accepts ids or a query.
 
 ## Export
 
@@ -40,7 +40,7 @@ folders = ["INBOX"]            # Gmail labels/All Mail duplicate messages
 poll_interval_seconds = 60     # 5..86400
 ```
 
-Gmail needs IMAP, 2FA and an app password; OAuth2 absent. Sync authenticates over TLS with `LOGIN`, selects folders, fetches `UID FETCH 1:* (UID FLAGS)` metadata, compares with existing `email_messages` IMAP rows, then fetches only missing UIDs with batched `BODY.PEEK[]` (default 50), commits parsed rows+raw blobs+state per batch, updates flags in SQLite, and deletes/refetches folder rows on UIDVALIDITY change or `--full`. Interrupted runs resume from DB rows, no files to clean. Remote expunges/local flag push/OAuth2/IDLE/QRESYNC are not implemented. Tests use an in-process fake IMAP server; do not run live Gmail sync for testing without permission.
+Gmail needs IMAP, 2FA and an app password; OAuth2 absent. Sync authenticates over TLS with `LOGIN`, selects folders, fetches `UID FETCH 1:* (UID FLAGS)` metadata, compares with existing `email_messages` IMAP rows, then fetches only missing UIDs with batched `BODY.PEEK[]` (default 50), commits parsed rows+raw blobs+state per batch, updates flags in SQLite, and deletes/refetches folder rows on UIDVALIDITY change or `--full`. Interrupted runs resume from DB rows, no files to clean. Remote expunges/local flag push/OAuth2/IDLE/QRESYNC are not implemented. Use fake IMAP tests; never run live Gmail sync for testing without permission.
 
 ## Query and operations
 

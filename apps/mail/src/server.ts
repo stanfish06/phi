@@ -5,9 +5,15 @@ import { getEmailSettings } from "./email/store";
 import { syncImapAccounts } from "./imap/sync";
 import { getMessage, insertMessage, listMessages, openDatabase, upsertLine } from "./store";
 
+export interface MailServerServices {
+  messages: boolean;
+  email: boolean;
+}
+
 export interface MailServerOptions {
   port?: number;
   quiet?: boolean;
+  services?: MailServerServices;
 }
 
 export interface MailServer {
@@ -75,6 +81,7 @@ export function startMailServer(config: PhiConfig, options: MailServerOptions = 
   for (const source of config.mail.sources) upsertLine(db, source);
   const sources = new Map(config.mail.sources.map((source) => [source.name, source]));
   const quiet = options.quiet ?? false;
+  const services = options.services ?? { messages: true, email: true };
   const log = (level: "info" | "error", msg: string, fields?: Record<string, unknown>) => {
     if (!quiet) logEvent(level, msg, fields);
   };
@@ -125,6 +132,9 @@ export function startMailServer(config: PhiConfig, options: MailServerOptions = 
       }
 
       const hookMatch = /^\/api\/hooks\/sms\/([^/]+)$/.exec(pathname);
+      if (hookMatch && !services.messages && request.method === "POST") {
+        return errorResponse("message ingestion disabled", 404);
+      }
       if (hookMatch && request.method === "POST") {
         const sourceName = decodeURIComponent(hookMatch[1] as string);
         const source = sources.get(sourceName);
@@ -193,10 +203,13 @@ export function startMailServer(config: PhiConfig, options: MailServerOptions = 
     database: config.mail.databasePath,
     sources: config.mail.sources.length,
     accounts: config.mail.accounts.length,
+    services: [services.messages ? "messages" : null, services.email ? "email" : null].filter(
+      Boolean,
+    ),
   });
 
   const syncStops: Array<() => void> = [];
-  for (const account of config.mail.accounts) {
+  for (const account of services.email ? config.mail.accounts : []) {
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let active: AbortController | null = null;

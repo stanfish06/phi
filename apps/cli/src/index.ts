@@ -1,11 +1,18 @@
 #!/usr/bin/env bun
-import { getPhiPaths, loadConfig, type PhiConfig } from "@phi/shared";
+import { getPhiPaths, loadConfig, type PhiConfig, type ServiceStatus } from "@phi/shared";
 import { runEmailCommand } from "./email-cli";
 import { runMessagesCommand } from "./messages";
 import { runConfigCommand } from "./config-view";
 import { printHelp } from "./help";
 import { paint } from "./format";
-import { formatListenerUrl, mailStatus, readLogTail, startMail, stopMail } from "./supervisor";
+import {
+  formatListenerUrl,
+  parseServiceNames,
+  readLogTail,
+  serviceStatuses,
+  startMail,
+  stopMailServices,
+} from "./supervisor";
 
 interface GlobalArgs {
   configPath?: string;
@@ -39,14 +46,75 @@ function load(configPath: string | undefined, resolveSecrets: boolean): PhiConfi
   return loadConfig({ configPath, resolveSecrets });
 }
 
-function printStatus(status: { name: string; state: string; pid?: number }, json: boolean): void {
+function printStatus(statuses: ServiceStatus[], json: boolean): void {
   if (json) {
-    console.log(JSON.stringify(status));
+    console.log(JSON.stringify(statuses));
     return;
   }
-  const suffix = status.pid ? ` pid=${status.pid}` : "";
-  const color = status.state === "running" ? "32" : status.state === "stopped" ? "2" : "33";
-  console.log(`${paint("1;32", status.name)} ${paint(color, status.state)}${paint("2", suffix)}`);
+  const width = Math.max(...statuses.map((status) => status.name.length), 1);
+  for (const status of statuses) {
+    const suffix = status.pid !== undefined ? ` pid=${status.pid}` : "";
+    const detail = status.detail ? ` ${status.detail}` : "";
+    const color = status.state === "running" ? "32" : status.state === "stopped" ? "2" : "33";
+    console.log(
+      `${paint("1;32", status.name.padEnd(width))} ${paint(color, status.state)}${paint("2", suffix + detail)}`,
+    );
+  }
+}
+
+async function runStatus(config: PhiConfig, rest: string[]): Promise<number> {
+  const json = rest.includes("--json");
+  const watch = rest.includes("--watch") || rest.includes("--monitor") || rest.includes("-w");
+  let intervalSeconds = 2;
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index] as string;
+    if (arg === "--interval" || arg === "-n") {
+      const next = rest[index + 1];
+      if (!next || !/^\d+$/.test(next) || Number(next) < 1) {
+        throw new Error("--interval requires a positive integer (seconds)");
+      }
+      intervalSeconds = Number(next);
+      index += 1;
+    } else if (arg.startsWith("--interval=")) {
+      const value = arg.slice("--interval=".length);
+      if (!/^\d+$/.test(value) || Number(value) < 1) {
+        throw new Error("--interval requires a positive integer (seconds)");
+      }
+      intervalSeconds = Number(value);
+    } else if (arg === "--json" || arg === "--watch" || arg === "--monitor" || arg === "-w") {
+      // handled above
+    } else {
+      throw new Error(`unknown status option: ${arg}`);
+    }
+  }
+  const render = () => {
+    if (watch && !json && process.stdout.isTTY) process.stdout.write("\x1b[2J\x1b[H");
+    if (watch && !json) console.log(`# ${new Date().toISOString()}`);
+    printStatus(serviceStatuses(config), json);
+  };
+  if (!watch) {
+    render();
+    return 0;
+  }
+  let stopped = false;
+  const onSigint = () => {
+    stopped = true;
+  };
+  process.once("SIGINT", onSigint);
+  process.once("SIGTERM", onSigint);
+  try {
+    while (!stopped) {
+      render();
+      const deadline = Date.now() + intervalSeconds * 1000;
+      while (!stopped && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, Math.min(200, deadline - Date.now())));
+      }
+    }
+  } finally {
+    process.off("SIGINT", onSigint);
+    process.off("SIGTERM", onSigint);
+  }
+  return 0;
 }
 
 async function runCli(argv: string[]): Promise<number> {
@@ -72,20 +140,28 @@ async function runCli(argv: string[]): Promise<number> {
   const config = load(global.configPath, command === "up");
 
   if (command === "up") {
-    const status = await startMail(config);
-    printStatus(status, false);
-    console.log(`${paint("2", "listening")} ${formatListenerUrl(config)}`);
+    const services = parseServiceNames(rest);
+    const statuses = await startMail(config, { services });
+    printStatus(
+      statuses.filter(
+        (status) =>
+          services.includes(status.name as "messages" | "email") || status.state === "running",
+      ),
+      false,
+    );
+    if (statuses.some((status) => status.name === "messages" && status.state === "running")) {
+      console.log(`${paint("2", "listening")} ${formatListenerUrl(config)}`);
+    }
     return 0;
   }
   if (command === "down") {
-    const status = await stopMail();
-    printStatus(status, false);
+    const services = parseServiceNames(rest);
+    const statuses = await stopMailServices(config, services);
+    printStatus(statuses, false);
     return 0;
   }
   if (command === "status") {
-    const json = rest.includes("--json");
-    printStatus(mailStatus(), json);
-    return 0;
+    return await runStatus(config, rest);
   }
   if (command === "logs") {
     let lineCount = 50;

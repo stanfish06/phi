@@ -201,5 +201,26 @@ poll_interval_seconds = 5
     const missingAccount = await runCli(["email", "sync", "missing", ...cfg], env);
     expect(missingAccount.code).toBe(1);
     expect(missingAccount.stderr).toContain("unknown IMAP account");
+
+    const upEmail = await runCli(["up", "email", ...cfg], env);
+    expect(upEmail.code).toBe(0);
+    expect(upEmail.stdout).toMatch(/email\s+running\s+pid=\d+\s+accounts=gmail/);
+    expect(upEmail.stdout).not.toContain("messages");
+    const status = await runCli(["status", "--json", ...cfg], env);
+    expect(status.code).toBe(0);
+    const statuses = JSON.parse(status.stdout) as Array<{
+      name: string;
+      state: string;
+      detail?: string;
+    }>;
+    expect(statuses).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: "messages", state: "stopped", detail: "not started" }),
+        expect.objectContaining({ name: "email", state: "running" }),
+      ]),
+    );
+    expect(statuses.find((item) => item.name === "email")?.detail).toContain("accounts=gmail");
+    const downAll = await runCli(["down", "all", ...cfg], env);
+    expect(downAll.code).toBe(0);
   }, 15000);
 });

@@ -72,10 +72,10 @@ poll_interval_seconds = 60             # 5..86400
 Run from the repo root as `bun run phi -- <command>`:
 
 ```bash
-bun run phi -- up
-bun run phi -- status [--json]
+bun run phi -- up [all|messages|email]
+bun run phi -- status [--json] [--watch [--interval 2]]
 bun run phi -- logs [--lines 50]
-bun run phi -- down
+bun run phi -- down [all|messages|email]
 bun run phi -- messages "verification code" [--source NAME] [--country CC] [--limit 50] [--format table|json|csv]
 bun run phi -- config [--json]
 bun run phi -- email init --personal-address me@example.com

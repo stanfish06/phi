@@ -14,7 +14,7 @@ phi does not include a web UI, multi-tenant hosting, in-process proxy protocol i
 
 ## Deployment
 
-Local deployment is one host, one user, one config file. `phi up` reads `phi.toml`, validates it, spawns the mail daemon in the background, waits for `GET /health`, and writes the pid under the user's state directory. `phi down` stops that process. `phi status` reads the pid file without network calls.
+Local deployment is one host, one user, one config file. `phi up [all|messages|email]` reads `phi.toml`, validates it, spawns the mail daemon in the background with the selected service components, waits for `GET /health`, and records pid plus active components under the user's state directory. With no argument or `all`, both `messages` (HTTP/webhooks) and `email` (IMAP sync) are selected; selecting a component on a running daemon restarts it with the union. `phi down [all|messages|email]` stops selected components; stopping one leaves the rest running by restarting the daemon without it. `phi status` reports each service (pid, listen URL/source count, IMAP accounts and sync state) from local state and SQLite; `--watch`/`--monitor` refreshes continuously.
 
 ```mermaid
 flowchart TB
@@ -28,6 +28,7 @@ flowchart TB
     mail --> db[("SQLite phi.db with FTS5")]
     api["REST API (loopback)"] --- mail
     cli -->|"structured query / email commands"| db
+    cli -->|"up/down/status [services]"| supervisor
 ```
 
 A line is a phone number plus a country and token. Any gateway that terminates that number (Android SMS app, iPhone automation, serial modem, virtual number provider or CPaaS) feeds the line by posting a webhook to the mail daemon. For remote gateways, the webhook path goes through a TLS reverse proxy or tunnel; see `docs/deploy-remote.md`.
@@ -133,14 +134,14 @@ sequenceDiagram
     participant C as phi CLI
     participant V as packages/shared config loader
     participant M as mail daemon
-    U->>C: phi up
+    U->>C: phi up [services...]
     C->>V: read phi.toml, decode schema, resolve tokens
     alt invalid config
         V-->>C: validation error
         C-->>U: exit 1, nothing started
     else valid config
-        C->>M: spawn bun apps/mail/src/index.ts --config <path>
-        C->>C: write pid file
+        C->>M: spawn bun apps/mail/src/index.ts --config <path> --services <list>
+        C->>C: write pid and service state files
         C->>M: GET /health (retry until timeout)
         M-->>C: 200 ok
         C-->>U: mail running pid=... + listen URL
@@ -163,7 +164,7 @@ phi runs as a single local user. Data and state directories are created with mod
 
 Operators ask: is the mail daemon up, what lines are configured, and which phone messages arrived?
 
-- `phi status` prints `mail running pid=<pid>` or `mail stopped`; `--json` returns a `ServiceStatus` object. It makes no network calls.
+- `phi status` prints one row per service (`messages`, `email`) with state, pid and detail: listen URL/source count for messages; account names and last sync/error from `email_imap_folders` for email. `--json` returns a `ServiceStatus[]` array; `--watch`/`--monitor` loops until interrupted (`--interval N`, default 2). It makes no network calls.
 - `phi logs --lines N` prints the tail of `${XDG_STATE_HOME}/phi/mail.log`.
 - `apps/mail` exposes `GET /health` returning `{status:"ok", database:"ok", sources:<enabled source count>}` and writes one JSON log line per startup, ingest and error event.
 - `GET /messages` and `phi messages` expose stored phone rows; `phi email find --format json2` exposes email rows. `--output` on messages/email commands writes exported txt/md/json/csv/eml/mbox files. Raw inspection uses `sqlite3` with the path from `phi config` when debugging an adapter.
@@ -171,7 +172,7 @@ Operators ask: is the mail daemon up, what lines are configured, and which phone
 ## Failure handling
 
 - Invalid `phi.toml`, missing secret env vars or files, invalid E.164 line numbers, unsupported country codes, and non-loopback listen addresses without an API token make both `phi up` and the mail daemon exit with a clear error before binding.
-- `phi up` polls `/health` for up to 5 seconds; if the child exits or the timeout expires, it kills the child, removes the pid file and prints the log tail.
+- `phi up` polls `/health` for up to 5 seconds; if the child exits or the timeout expires, it kills the child, removes the pid/state files and prints the log tail. Daemons without `messages` still expose `/health` and API routes; webhook ingestion returns 404 when `messages` is not selected.
 - Retried webhooks are idempotent: a duplicate `(line_id, provider_message_id)` returns 200 with `deduped: true` instead of inserting a row.
 - Malformed payloads return 400; wrong tokens return 401; unknown sources return 404; payloads over 1 MiB return 413.
 - A crashed mail daemon leaves SQLite intact because each insert is atomic and WAL is enabled; `phi status` reports `stopped` when the pid is gone or belongs to a non-phi process.

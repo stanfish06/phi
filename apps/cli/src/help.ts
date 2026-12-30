@@ -7,9 +7,9 @@ const GROUPS: Array<{ title: string; commands: Row[] }> = [
   {
     title: "Services",
     commands: [
-      ["up", "Validate config and start enabled services in the background"],
-      ["down", "Stop background services"],
-      ["status", "Show local service state"],
+      ["up [SERVICE...]", "Start mail services: all (default), messages, email"],
+      ["down [SERVICE...]", "Stop mail services: all (default), messages, email"],
+      ["status [--watch]", "Show per-service state or monitor continuously"],
       ["logs", "Show recent mail daemon logs"],
     ],
   },
@@ -51,22 +51,30 @@ interface CommandHelp {
 
 const HELP: Record<string, CommandHelp> = {
   up: {
-    usage: "[--config PATH]",
-    description: "Load phi.toml, start the mail daemon in the background and wait for /health.",
+    usage: "[all|messages|email]... [--config PATH]",
+    description:
+      "Start the mail daemon with selected components. No argument or all starts messages (HTTP/webhooks) and email (IMAP sync); messages or email starts only that component; adding a component to a running daemon restarts it with the union.",
     flags: [["--config PATH", "Select the config file"]],
-    examples: ["up"],
+    examples: ["up", "up all", "up messages", "up email"],
   },
   down: {
-    usage: "[--config PATH]",
-    description: "Stop the running mail daemon and clean stale pid files.",
+    usage: "[all|messages|email]... [--config PATH]",
+    description:
+      "Stop selected mail components; no argument or all stops the daemon. Stopping one component restarts the daemon with the remaining components.",
     flags: [["--config PATH", "Select the config file"]],
-    examples: ["down"],
+    examples: ["down", "down all", "down messages", "down email"],
   },
   status: {
-    usage: "[--json] [--config PATH]",
-    description: "Report mail service state from local pid files without network calls.",
-    flags: [["--json", "Print one JSON object"]],
-    examples: ["status", "status --json"],
+    usage: "[--json] [--watch|--monitor [--interval N]] [--config PATH]",
+    description:
+      "Report each service (messages and email) separately from local state: pid, listen URL/sources, IMAP accounts and last sync/error. --watch/--monitor refreshes continuously until Ctrl-C.",
+    flags: [
+      ["--json", "Print service statuses as a JSON array"],
+      ["-w, --watch, --monitor", "Print status continuously"],
+      ["--interval N", "Refresh interval in seconds (default 2)"],
+      ["--config PATH", "Select the config file"],
+    ],
+    examples: ["status", "status --json", "status --watch --interval 5"],
   },
   logs: {
     usage: "[--lines N] [--config PATH]",

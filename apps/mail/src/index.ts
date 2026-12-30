@@ -29,9 +29,36 @@ function parseConfigArg(argv: string[]): string | undefined {
   return undefined;
 }
 
+function parseServicesArg(argv: string[]): string[] | undefined {
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index] as string;
+    if (arg === "--services") {
+      const next = argv[index + 1];
+      if (!next) throw new Error("--services requires messages,email");
+      return next
+        .split(",")
+        .map((value) => value.trim())
+        .filter(Boolean);
+    }
+    if (arg.startsWith("--services=")) {
+      return arg
+        .slice("--services=".length)
+        .split(",")
+        .map((value) => value.trim())
+        .filter(Boolean);
+    }
+  }
+  return undefined;
+}
+
 export function main(argv = process.argv.slice(2)): void {
   const config = loadConfig({ configPath: parseConfigArg(argv) });
-  const instance = startMailServer(config);
+  const requested = parseServicesArg(argv) ?? ["messages", "email"];
+  const unknown = requested.filter((name) => name !== "messages" && name !== "email");
+  if (unknown.length > 0) throw new Error(`unknown --services value: ${unknown.join(", ")}`);
+  const instance = startMailServer(config, {
+    services: { messages: requested.includes("messages"), email: requested.includes("email") },
+  });
   const shutdown = () => {
     instance.stop();
     process.exit(0);
