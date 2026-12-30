@@ -10,6 +10,7 @@ Read `docs/architecture.md` (Deployment, Modules, Flows, Failure handling), desi
 - src/help.ts, format.ts, config-view.ts: help/ANSI, output formats, redacted config view.
 - src/export.ts, email-export.ts: `--output` writer and email export formats.
 - src/messages.ts, email-cli.ts: `phi messages <find|view|export|info|remove>` and `phi email` over `@phi/mail`.
+- `make build` compiles standalone `build/phi`; `make install` installs to `BINDIR` (default `~/.local/bin`). Compiled binaries spawn the embedded mail daemon with the internal `__mail-daemon` command instead of `bun apps/mail/src/index.ts`; keep `isMailProcess` aware of that marker.
 - src/supervisor.ts, targets.ts, proxy-cli.ts: mail lifecycle/targets/proxy dispatch.
 - src/backup.ts, src/migrate.ts: snapshots/restore/migration runner.
 

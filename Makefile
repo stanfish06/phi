@@ -3,7 +3,7 @@ SHELL := bash
 .SHELLFLAGS := -eu -o pipefail -c
 .DEFAULT_GOAL := help
 
-.PHONY: help docs format format-check lint typecheck unit test e2e build check
+.PHONY: help docs format format-check lint typecheck unit test e2e build install uninstall check
 
 help: ## List targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -32,8 +32,19 @@ test: ## Run all bun tests
 e2e: ## Run CLI lifecycle end-to-end tests
 	bun test apps/cli/src/cli.integration.test.ts apps/cli/src/email.integration.test.ts apps/cli/src/imap.integration.test.ts apps/cli/src/backup.integration.test.ts apps/cli/src/migrate.integration.test.ts apps/cli/src/proxy.integration.test.ts
 
-build: ## Type-check and verify the CLI entrypoint loads
-	bun build apps/cli/src/index.ts --target=bun --outfile=/tmp/phi-cli-build.js >/dev/null
-	@rm -f /tmp/phi-cli-build.js
+BUILD_DIR ?= build
+BINDIR ?= $(HOME)/.local/bin
+
+build: ## Compile standalone phi binary into build/phi
+	mkdir -p $(BUILD_DIR)
+	bun build --compile apps/cli/src/index.ts --outfile $(BUILD_DIR)/phi
+	$(BUILD_DIR)/phi --help >/dev/null
+
+install: build ## Install standalone phi binary to $(BINDIR)/phi (no Bun needed at runtime)
+	install -d "$(BINDIR)"
+	install -m 0755 "$(BUILD_DIR)/phi" "$(BINDIR)/phi"
+
+uninstall: ## Remove installed phi binary from $(BINDIR)
+	rm -f "$(BINDIR)/phi"
 
 check: docs format-check lint typecheck test ## Full check

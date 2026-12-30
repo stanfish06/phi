@@ -9,6 +9,7 @@ Requires Bun 1.5 or newer.
 
 ```bash
 bun install
+make install   # builds standalone ~/.local/bin/phi; no Bun required at runtime
 ```
 
 ## Development

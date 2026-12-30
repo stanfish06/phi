@@ -7,6 +7,7 @@ import {
   startProxyEngine,
   stopProxyEngine,
 } from "@phi/proxy";
+import { main as runMailDaemon } from "@phi/mail";
 import { runBackupCommand } from "./backup";
 import { runMigrateCommand } from "./migrate";
 import { runEmailCommand } from "./email-cli";
@@ -160,6 +161,10 @@ async function stopProxyTargets(
 }
 
 async function runCli(argv: string[]): Promise<number> {
+  if (argv[0] === "__mail-daemon") {
+    runMailDaemon(argv.slice(1));
+    return 0;
+  }
   const global = parseGlobalArgs(argv);
   if (global.help) {
     printHelp(global.rest);

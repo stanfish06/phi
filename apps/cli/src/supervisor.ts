@@ -106,10 +106,18 @@ function isMailProcess(pid: number): boolean {
   if (!processAlive(pid)) return false;
   try {
     const cmdline = readFileSync(`/proc/${pid}/cmdline`, "utf8").replaceAll("\0", " ");
-    return cmdline.includes("apps/mail") || cmdline.includes("@phi/mail");
+    return (
+      cmdline.includes("apps/mail") ||
+      cmdline.includes("@phi/mail") ||
+      cmdline.includes("__mail-daemon")
+    );
   } catch {
     return true;
   }
+}
+
+function isCompiledBinary(): boolean {
+  return !/^(bun|bun-debug|bunx)(\.exe)?$/i.test(path.basename(process.execPath));
 }
 
 function resolveMailEntry(): string {
@@ -202,9 +210,11 @@ export async function startMail(
   ensureStateDir();
 
   const logFd = openSync(mailLogPath, "a", 0o600);
-  const mailEntry = resolveMailEntry();
   const args = ["--config", config.configPath, "--services", requested.join(",")];
-  const child = Bun.spawn([process.execPath, mailEntry, ...args], {
+  const command = isCompiledBinary()
+    ? [process.execPath, "__mail-daemon", ...args]
+    : [process.execPath, resolveMailEntry(), ...args];
+  const child = Bun.spawn(command, {
     stdin: "ignore",
     stdout: logFd,
     stderr: logFd,
