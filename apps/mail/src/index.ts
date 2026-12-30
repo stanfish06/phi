@@ -1,0 +1,42 @@
+#!/usr/bin/env bun
+import { loadConfig } from "@phi/shared";
+import { startMailServer } from "./server";
+
+export * from "./adapters";
+export * from "./server";
+export * from "./store";
+export * from "./types";
+
+function parseConfigArg(argv: string[]): string | undefined {
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index] as string;
+    if (arg === "--config") {
+      const next = argv[index + 1];
+      if (!next) throw new Error("--config requires a path");
+      return next;
+    }
+    if (arg.startsWith("--config=")) return arg.slice("--config=".length);
+  }
+  return undefined;
+}
+
+export function main(argv = process.argv.slice(2)): void {
+  const config = loadConfig({ configPath: parseConfigArg(argv) });
+  const instance = startMailServer(config);
+  const shutdown = () => {
+    instance.stop();
+    process.exit(0);
+  };
+  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", shutdown);
+}
+
+if (import.meta.main) {
+  try {
+    main();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    process.stderr.write(`phi mail: ${message}\n`);
+    process.exit(1);
+  }
+}

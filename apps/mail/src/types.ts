@@ -1,5 +1,3 @@
-import type { PhoneSourceConfig } from "@phi/shared";
-
 export interface InboundMessage {
   providerMessageId: string;
   fromRaw: string | null;
@@ -9,8 +7,6 @@ export interface InboundMessage {
   receivedAt: number;
   raw: unknown;
 }
-
-export interface ResolvedSource extends PhoneSourceConfig {}
 
 export interface IngestResult {
   id: number;
