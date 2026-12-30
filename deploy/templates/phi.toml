@@ -19,8 +19,8 @@ token_env = "PHI_US_TOKEN"
 # sim_slot = 1
 # carrier = "carrier-name"
 
-[mail.sources.cn-line]
+[mail.sources.uk-line]
 # type = "webhook"
-country = "CN"
-phone_number = "+8613800138000"
-token_env = "PHI_CN_TOKEN"
+country = "GB"
+phone_number = "+442079460958"
+token_env = "PHI_GB_TOKEN"
