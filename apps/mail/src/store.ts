@@ -10,7 +10,7 @@ import type {
 } from "@phi/shared";
 import type { IngestResult, InboundMessage } from "./types";
 
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS lines (
@@ -143,6 +143,141 @@ export function openDatabase(databasePath: string): Database {
   return db;
 }
 
+const EMAIL_SCHEMA = `
+CREATE TABLE IF NOT EXISTS email_settings (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  maildir TEXT NOT NULL,
+  personal_addresses TEXT NOT NULL DEFAULT '[]',
+  ignored_addresses TEXT NOT NULL DEFAULT '[]',
+  max_message_size INTEGER NOT NULL DEFAULT 100000000,
+  batch_size INTEGER NOT NULL DEFAULT 50000,
+  support_ngrams INTEGER NOT NULL DEFAULT 1,
+  enable_extractors INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS email_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  message_id TEXT,
+  subject TEXT NOT NULL DEFAULT '',
+  from_name TEXT NOT NULL DEFAULT '',
+  from_email TEXT NOT NULL DEFAULT '',
+  from_text TEXT NOT NULL DEFAULT '',
+  to_text TEXT NOT NULL DEFAULT '',
+  cc_text TEXT NOT NULL DEFAULT '',
+  bcc_text TEXT NOT NULL DEFAULT '',
+  reply_to_text TEXT NOT NULL DEFAULT '',
+  addresses_json TEXT NOT NULL DEFAULT '[]',
+  date_ms INTEGER,
+  priority TEXT NOT NULL DEFAULT 'normal',
+  list_id TEXT,
+  in_reply_to TEXT,
+  references_text TEXT NOT NULL DEFAULT '',
+  thread_id TEXT,
+  maildir TEXT NOT NULL,
+  path TEXT NOT NULL UNIQUE,
+  filename TEXT NOT NULL,
+  size INTEGER NOT NULL,
+  mtime_ms INTEGER NOT NULL,
+  ctime_ms INTEGER NOT NULL,
+  maildir_flags TEXT NOT NULL DEFAULT '',
+  is_new INTEGER NOT NULL DEFAULT 0,
+  has_attachment INTEGER NOT NULL DEFAULT 0,
+  is_signed INTEGER NOT NULL DEFAULT 0,
+  is_encrypted INTEGER NOT NULL DEFAULT 0,
+  is_list INTEGER NOT NULL DEFAULT 0,
+  is_personal INTEGER NOT NULL DEFAULT 0,
+  is_calendar INTEGER NOT NULL DEFAULT 0,
+  language TEXT NOT NULL DEFAULT '',
+  body TEXT NOT NULL DEFAULT '',
+  embed TEXT NOT NULL DEFAULT '',
+  attachments_text TEXT NOT NULL DEFAULT '',
+  headers_json TEXT NOT NULL DEFAULT '{}',
+  content_hash TEXT NOT NULL,
+  raw_size INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_email_messages_date ON email_messages(date_ms);
+CREATE INDEX IF NOT EXISTS idx_email_messages_msgid ON email_messages(message_id);
+CREATE INDEX IF NOT EXISTS idx_email_messages_thread ON email_messages(thread_id);
+CREATE INDEX IF NOT EXISTS idx_email_messages_maildir ON email_messages(maildir);
+CREATE INDEX IF NOT EXISTS idx_email_messages_changed ON email_messages(ctime_ms);
+
+CREATE TABLE IF NOT EXISTS email_parts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  message_id INTEGER NOT NULL REFERENCES email_messages(id) ON DELETE CASCADE,
+  part_index INTEGER NOT NULL,
+  mime_type TEXT NOT NULL,
+  filename TEXT,
+  content_id TEXT,
+  disposition TEXT,
+  is_attachment INTEGER NOT NULL DEFAULT 0,
+  size INTEGER NOT NULL DEFAULT 0,
+  UNIQUE(message_id, part_index)
+);
+CREATE INDEX IF NOT EXISTS idx_email_parts_message ON email_parts(message_id);
+
+CREATE TABLE IF NOT EXISTS email_contacts (
+  email TEXT PRIMARY KEY,
+  name TEXT NOT NULL DEFAULT '',
+  display TEXT NOT NULL DEFAULT '',
+  last_seen INTEGER NOT NULL DEFAULT 0,
+  personal INTEGER NOT NULL DEFAULT 0,
+  frequency INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS email_labels (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE
+);
+
+CREATE TABLE IF NOT EXISTS email_message_labels (
+  message_id INTEGER NOT NULL REFERENCES email_messages(id) ON DELETE CASCADE,
+  label_id INTEGER NOT NULL REFERENCES email_labels(id) ON DELETE CASCADE,
+  PRIMARY KEY (message_id, label_id)
+);
+CREATE INDEX IF NOT EXISTS idx_email_message_labels_label ON email_message_labels(label_id);
+
+CREATE TABLE IF NOT EXISTS email_folders (
+  path TEXT PRIMARY KEY,
+  maildir TEXT NOT NULL,
+  mtime_ms INTEGER NOT NULL,
+  scanned_at INTEGER NOT NULL
+);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS email_fts USING fts5(
+  subject,
+  from_text,
+  to_text,
+  cc_text,
+  bcc_text,
+  body,
+  embed,
+  attachments_text,
+  content='email_messages',
+  content_rowid='id',
+  tokenize='trigram'
+);
+
+CREATE TRIGGER IF NOT EXISTS email_messages_ai AFTER INSERT ON email_messages BEGIN
+  INSERT INTO email_fts(rowid, subject, from_text, to_text, cc_text, bcc_text, body, embed, attachments_text)
+  VALUES (new.id, new.subject, new.from_text, new.to_text, new.cc_text, new.bcc_text, new.body, new.embed, new.attachments_text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS email_messages_ad AFTER DELETE ON email_messages BEGIN
+  INSERT INTO email_fts(email_fts, rowid, subject, from_text, to_text, cc_text, bcc_text, body, embed, attachments_text)
+  VALUES ('delete', old.id, old.subject, old.from_text, old.to_text, old.cc_text, old.bcc_text, old.body, old.embed, old.attachments_text);
+END;
+
+CREATE TRIGGER IF NOT EXISTS email_messages_au AFTER UPDATE ON email_messages BEGIN
+  INSERT INTO email_fts(email_fts, rowid, subject, from_text, to_text, cc_text, bcc_text, body, embed, attachments_text)
+  VALUES ('delete', old.id, old.subject, old.from_text, old.to_text, old.cc_text, old.bcc_text, old.body, old.embed, old.attachments_text);
+  INSERT INTO email_fts(rowid, subject, from_text, to_text, cc_text, bcc_text, body, embed, attachments_text)
+  VALUES (new.id, new.subject, new.from_text, new.to_text, new.cc_text, new.bcc_text, new.body, new.embed, new.attachments_text);
+END;
+`;
+
 export function migrate(db: Database): void {
   const versionRow = db.query("PRAGMA user_version").get() as { user_version: number } | null;
   const version = versionRow?.user_version ?? 0;
@@ -152,7 +287,8 @@ export function migrate(db: Database): void {
   }
   db.exec("BEGIN");
   try {
-    db.exec(SCHEMA);
+    if (version < 1) db.exec(SCHEMA);
+    if (version < 2) db.exec(EMAIL_SCHEMA);
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     db.exec("COMMIT");
   } catch (error) {

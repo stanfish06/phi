@@ -6,6 +6,14 @@ export * from "./adapters";
 export * from "./server";
 export * from "./store";
 export * from "./types";
+export * from "./email/fields";
+export * from "./email/maildir";
+export * from "./email/parser";
+export * from "./email/store";
+export * from "./email/query";
+export * from "./email/labels";
+export * from "./email/contacts";
+export * from "./email/operations";
 
 function parseConfigArg(argv: string[]): string | undefined {
   for (let index = 0; index < argv.length; index += 1) {
