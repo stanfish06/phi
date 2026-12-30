@@ -22,6 +22,7 @@ describe("CLI formatting and help", () => {
     const config: PhiConfig = {
       configPath: "/tmp/phi.toml",
       configExists: true,
+      backup: { dir: "/tmp/backups", keep: 14, targets: [] },
       mail: {
         enabled: true,
         listen: { host: "127.0.0.1", port: 8787 },

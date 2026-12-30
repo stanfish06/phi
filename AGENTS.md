@@ -20,6 +20,7 @@ Project skills live in `.agents/skills/` (mirrored into `.claude/skills/`); pref
 - `phi-config`: `phi.toml` sections, secret references, XDG paths and lifecycle commands.
 - `phi-mail`: phone/SMS source configuration, REST API and `phi messages` database queries.
 - `phi-email`: SQLite email storage, built-in IMAP sync, mu-style query/operations, export and `phi email` commands.
+- `phi-backup`: SQLite backup snapshots, local/SSH/S3 targets, one-off overrides, restore and migrations.
 - `phi-phone-messages`: multi-country phone/SMS source adapters, webhook verification and provider selection.
 - `phi-proxy-engines`: sing-box, clash/mihomo, xray and dae adapter commands, probes and permissions.
 - `phi-deploy`: local setup and remote deployment requirements.

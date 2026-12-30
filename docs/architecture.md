@@ -61,7 +61,9 @@ Every value crossing a process or package boundary is typed once in `packages/sh
 | --- | --- | --- | --- |
 | Message database | `${XDG_DATA_HOME:-~/.local/share}/phi/phi.db` | `apps/mail` only | kept until the user deletes messages or the file |
 | Runtime state: mail pid and log | `${XDG_STATE_HOME:-~/.local/state}/phi/` | `apps/cli` supervisor and `apps/mail` | pid file removed on stop; log appended |
-| Declarative config | `${XDG_CONFIG_HOME:-~/.config}/phi/phi.toml` | user | not managed by phi |
+| Local config | `${XDG_CONFIG_HOME:-~/.config}/phi/phi.toml` | user | not managed by phi |
+| Local backups | `${XDG_DATA_HOME:-~/.local/share}/phi/backups/` (or `backup.dir`) | `phi backup` | newest `backup.keep` snapshots (default 14) |
+| Remote backups | configured `[backup.targets.<name>]` (`local`, `ssh`, `s3`) | `phi backup create`/`push` | uploaded snapshots; local prune only |
 | Local env secrets | `${XDG_CONFIG_HOME:-~/.config}/phi/.env` (`0600`) | user | read as fallback for unset process env vars |
 
 The message database uses SQLite in WAL mode with a 5 second busy timeout. Tables:
@@ -125,6 +127,10 @@ sequenceDiagram
 
 `[mail.accounts.<name>]` configures an IMAP server, secret reference and optional logical `folder_prefix`. The built-in client authenticates over TLS with `LOGIN`, selects each configured folder, fetches `UID FETCH 1:* (UID FLAGS)` metadata, compares it with existing IMAP rows in `email_messages`, and fetches only missing UIDs with batched `BODY.PEEK[]`. Each batch commits raw blobs, parsed rows and `email_imap_folders` state in SQLite; flag changes are database updates. `phi email sync` runs one pass; the mail daemon runs one polling loop per enabled account. A UIDVALIDITY change or `--full` deletes stored rows for the folder before refetching. Sync is one-way server-to-local; remote expunges, local move/flag push, OAuth2, IDLE and QRESYNC are deferred (D9, D10).
 
+### Backup and migrations
+
+`phi backup` snapshots `phi.db` with `VACUUM INTO`, prunes to `backup.keep`, and pushes to configured local/SSH/S3 targets; one-off flags override config (D12). `restore` needs services stopped. Migrations live in `apps/mail/src/migrations.ts`; `openDatabase` runs them automatically, while `phi migrate --status/--dry-run/--backup` supports explicit upgrades (D13, `docs/migrations.md`).
+
 ### Declarative bring-up
 
 `phi up` applies `phi.toml`: load and validate the file, resolve secret references, reject non-loopback listen addresses without an API token, then spawn the mail daemon with its stdout and stderr appended to `${XDG_STATE_HOME}/phi/mail.log`, write the pid file, and poll `/health` until the daemon responds. Startup failure kills the child, removes the pid file, and prints the tail of the log. `phi down` sends SIGTERM and waits up to 5 seconds before SIGKILL; stale pid files are cleaned.
@@ -182,7 +188,8 @@ Operators ask: is the mail daemon up, what lines are configured, and which phone
 
 ## Performance
 
-- `phi messages` runs one read-only `listMessages` query; FTS5 trigram search uses the index for terms of three or more characters and LIKE for shorter terms. `phi email find` compiles to indexed SQL predicates and uses `email_fts` for substring/CJK body matches.
+- `phi messages` runs one read-only `listMessages` query; FTS5 trigram search uses the index for terms of three or more characters and LIKE for shorter terms.
+- `phi backup create` copies the database with `VACUUM INTO` and verifies `PRAGMA integrity_check`; remote upload reads the snapshot once and uses built-in SigV4 for S3 path-style requests (no AWS SDK dependency). `phi email find` compiles to indexed SQL predicates and uses `email_fts` for substring/CJK body matches.
 - `GET /messages` returns a default page of 50 rows, maximum 500, with `limit + 1` fetched to compute `hasMore`; ordering uses `received_at DESC, id DESC` and the `idx_messages_received_at` index.
 - `phi status` reads only the local pid file and `/proc` entry, with no network calls.
 - Message inserts are one SQLite statement per webhook; the FTS index updates through triggers in the same transaction.

@@ -50,9 +50,30 @@ const MailSchema = Schema.Struct({
   accounts: Schema.optional(Schema.Record(Schema.String, ImapAccountSchema)),
 });
 
+const BackupTargetSchema = Schema.Struct({
+  type: Schema.Literals(["local", "ssh", "s3"]),
+  path: Schema.optional(Schema.String),
+  host: Schema.optional(Schema.String),
+  endpoint: Schema.optional(Schema.String),
+  bucket: Schema.optional(Schema.String),
+  region: Schema.optional(Schema.String),
+  prefix: Schema.optional(Schema.String),
+  access_key_id_env: Schema.optional(Schema.String),
+  access_key_id_file: Schema.optional(Schema.String),
+  secret_access_key_env: Schema.optional(Schema.String),
+  secret_access_key_file: Schema.optional(Schema.String),
+});
+
+const BackupSchema = Schema.Struct({
+  dir: Schema.optional(Schema.String),
+  keep: Schema.optional(Schema.Number),
+  targets: Schema.optional(Schema.Record(Schema.String, BackupTargetSchema)),
+});
+
 const RawConfigSchema = Schema.Struct({
   services: Schema.optional(ServicesSchema),
   mail: Schema.optional(MailSchema),
+  backup: Schema.optional(BackupSchema),
 });
 
 export type PhoneSourceType = "webhook";
@@ -96,10 +117,32 @@ export interface MailConfig {
   accounts: ImapAccountConfig[];
 }
 
+export interface BackupTargetConfig {
+  name: string;
+  type: "local" | "ssh" | "s3";
+  path?: string;
+  host?: string;
+  endpoint?: string;
+  bucket?: string;
+  region?: string;
+  prefix?: string;
+  accessKeyId?: string;
+  accessKeyIdConfigured: boolean;
+  secretAccessKey?: string;
+  secretAccessKeyConfigured: boolean;
+}
+
+export interface BackupConfig {
+  dir: string;
+  keep: number;
+  targets: BackupTargetConfig[];
+}
+
 export interface PhiConfig {
   configPath: string;
   configExists: boolean;
   mail: MailConfig;
+  backup: BackupConfig;
 }
 
 export interface PhiPaths {
@@ -235,6 +278,7 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
   const secretMode = options.resolveSecrets ?? true;
   const resolveAll = secretMode === true;
   const resolveAccounts = secretMode === true || secretMode === "accounts";
+  const resolveBackup = secretMode === true || secretMode === "backup";
   const authToken = resolveAll
     ? resolveSecretRef(
         "services.mail.auth_token",
@@ -371,6 +415,81 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
     });
   }
 
+  const defaultBackupDir = path.join(defaults.dataDir, "backups");
+  const rawBackupDir = parsed.backup?.dir;
+  const backupDir = rawBackupDir
+    ? path.resolve(baseDir, expandHome(rawBackupDir))
+    : defaultBackupDir;
+  const backupKeep = parsed.backup?.keep ?? 14;
+  if (!Number.isInteger(backupKeep) || backupKeep < 1) {
+    throw new Error("backup.keep must be a positive integer");
+  }
+  const backupTargets: BackupTargetConfig[] = [];
+  for (const [name, target] of Object.entries(parsed.backup?.targets ?? {})) {
+    const resolveTargetSecret = (field: "access_key_id" | "secret_access_key") => {
+      const envName = target[`${field}_env` as "access_key_id_env" | "secret_access_key_env"];
+      const fileName = target[`${field}_file` as "access_key_id_file" | "secret_access_key_file"];
+      if (envName && fileName) {
+        throw new Error(`backup.targets.${name}: set only one of ${field}_env and ${field}_file`);
+      }
+      const configured = Boolean(envName || fileName);
+      const value = resolveBackup
+        ? resolveSecretRef(
+            `backup.targets.${name}.${field}`,
+            envName,
+            fileName,
+            env,
+            baseDir,
+            false,
+          )
+        : undefined;
+      return { value, configured };
+    };
+    if (target.type === "local") {
+      if (!target.path?.trim()) throw new Error(`backup.targets.${name}.path is required`);
+      backupTargets.push({
+        name,
+        type: "local",
+        path: path.resolve(baseDir, expandHome(target.path.trim())),
+        accessKeyIdConfigured: false,
+        secretAccessKeyConfigured: false,
+      });
+    } else if (target.type === "ssh") {
+      if (!target.host?.trim()) throw new Error(`backup.targets.${name}.host is required`);
+      if (!target.path?.trim()) throw new Error(`backup.targets.${name}.path is required`);
+      backupTargets.push({
+        name,
+        type: "ssh",
+        host: target.host.trim(),
+        path: target.path.trim(),
+        accessKeyIdConfigured: false,
+        secretAccessKeyConfigured: false,
+      });
+    } else {
+      if (!target.endpoint?.trim()) throw new Error(`backup.targets.${name}.endpoint is required`);
+      if (!target.bucket?.trim()) throw new Error(`backup.targets.${name}.bucket is required`);
+      const access = resolveTargetSecret("access_key_id");
+      const secret = resolveTargetSecret("secret_access_key");
+      if (!access.configured || !secret.configured) {
+        throw new Error(
+          `backup.targets.${name}: set access_key_id_env/file and secret_access_key_env/file`,
+        );
+      }
+      backupTargets.push({
+        name,
+        type: "s3",
+        endpoint: target.endpoint.trim().replace(/\/+$/, ""),
+        bucket: target.bucket.trim(),
+        region: target.region?.trim() || "auto",
+        prefix: target.prefix?.trim() ?? "",
+        accessKeyId: access.value,
+        accessKeyIdConfigured: access.configured,
+        secretAccessKey: secret.value,
+        secretAccessKeyConfigured: secret.configured,
+      });
+    }
+  }
+
   return {
     configPath,
     configExists,
@@ -382,6 +501,11 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
       databasePath,
       sources,
       accounts,
+    },
+    backup: {
+      dir: backupDir,
+      keep: backupKeep,
+      targets: backupTargets,
     },
   };
 }

@@ -27,7 +27,7 @@ Directories are created with mode `0700`, data and state files with `0600`. Test
 - `services.mail.listen` defaults to `127.0.0.1:8787`. Any non-loopback host requires `services.mail.auth_token_env` or `services.mail.auth_token_file`.
 - Phone line `country` must be a libphonenumber-js supported ISO code; `phone_number` must be a valid E.164 number.
 - `loadConfig({resolveSecrets})` accepts `true`, `false`, `"accounts"` (used by `phi email sync`), `"remote"` or `"backup"`. `.env` merges into the effective env before resolution. CLI `email`/`messages`/`config` commands use `false` so local inspection works without secret env vars, while `phi up` and the daemon resolve every secret; non-loopback auth enforcement runs only when all secrets are resolved.
-- Email settings (personal/ignored addresses, parser limits) live in SQLite via `phi email init`; there is no `--maildir` root and email data is stored only in the database (D10).
+- Email settings/data live in SQLite via `phi email init` (no Maildir, D10). `[backup]` targets are documented in `phi-backup`; `phi migrate` upgrades schema (`docs/migrations.md`).
 - Adding an option means changing the schema in `packages/shared/src/config.ts`, consuming it in the owning module, updating this example and the Contracts table in `docs/architecture.md`.
 
 ## Example

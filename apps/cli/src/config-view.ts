@@ -12,6 +12,21 @@ export interface ConfigView {
       authToken: string | null;
     };
   };
+  backup: {
+    dir: string;
+    keep: number;
+    targets: Array<{
+      name: string;
+      type: string;
+      path: string | null;
+      host: string | null;
+      endpoint: string | null;
+      bucket: string | null;
+      region: string | null;
+      prefix: string | null;
+      credentials: string | null;
+    }>;
+  };
   mail: {
     databasePath: string;
     sources: Array<{
@@ -49,6 +64,26 @@ export function configToView(config: PhiConfig): ConfigView {
         listen: `${config.mail.listen.host}:${config.mail.listen.port}`,
         authToken: config.mail.authTokenConfigured ? "[redacted]" : null,
       },
+    },
+    backup: {
+      dir: config.backup.dir,
+      keep: config.backup.keep,
+      targets: config.backup.targets.map((target) => ({
+        name: target.name,
+        type: target.type,
+        path: target.path ?? null,
+        host: target.host ?? null,
+        endpoint: target.endpoint ?? null,
+        bucket: target.bucket ?? null,
+        region: target.region ?? null,
+        prefix: target.prefix ?? null,
+        credentials:
+          target.type === "s3"
+            ? target.accessKeyIdConfigured && target.secretAccessKeyConfigured
+              ? "[redacted]"
+              : null
+            : null,
+      })),
     },
     mail: {
       databasePath: config.mail.databasePath,
@@ -104,6 +139,28 @@ export function formatConfig(config: PhiConfig, color = false): string {
     ["mail.listen", view.services.mail.listen],
     ["mail.auth_token", view.services.mail.authToken ?? "(not configured)"],
   ]);
+  lines.push("", heading("Backup:"));
+  pairs("  ", [
+    ["dir", view.backup.dir],
+    ["keep", view.backup.keep],
+  ]);
+  if (view.backup.targets.length === 0) {
+    lines.push(`  ${key("targets")}  ${dim("(none)")}`);
+  } else {
+    lines.push(`  ${key("targets")}:`);
+    for (const target of view.backup.targets) {
+      lines.push(`    ${key(target.name)}`);
+      const rows: Array<[string, unknown]> = [["type", target.type]];
+      if (target.path) rows.push(["path", target.path]);
+      if (target.host) rows.push(["host", target.host]);
+      if (target.endpoint) rows.push(["endpoint", target.endpoint]);
+      if (target.bucket) rows.push(["bucket", target.bucket]);
+      if (target.region) rows.push(["region", target.region]);
+      if (target.prefix) rows.push(["prefix", target.prefix]);
+      if (target.credentials) rows.push(["credentials", target.credentials]);
+      pairs("      ", rows);
+    }
+  }
   lines.push("", heading("Mail:"));
   pairs("  ", [["database", view.mail.databasePath]]);
   if (view.mail.sources.length === 0) {

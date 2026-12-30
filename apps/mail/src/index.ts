@@ -5,6 +5,7 @@ import { startMailServer } from "./server";
 export * from "./adapters";
 export * from "./server";
 export * from "./store";
+export * from "./migrations";
 export * from "./types";
 export * from "./email/fields";
 export * from "./email/parser";

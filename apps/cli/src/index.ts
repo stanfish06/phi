@@ -1,5 +1,7 @@
 #!/usr/bin/env bun
 import { getPhiPaths, loadConfig, type PhiConfig, type ServiceStatus } from "@phi/shared";
+import { runBackupCommand } from "./backup";
+import { runMigrateCommand } from "./migrate";
 import { runEmailCommand } from "./email-cli";
 import { runMessagesCommand } from "./messages";
 import { runConfigCommand } from "./config-view";
@@ -130,6 +132,12 @@ async function runCli(argv: string[]): Promise<number> {
   const [command, ...rest] = global.rest;
   if (command === "email") {
     return await runEmailCommand(rest, global.configPath);
+  }
+  if (command === "backup") {
+    return await runBackupCommand(rest, global.configPath);
+  }
+  if (command === "migrate") {
+    return await runMigrateCommand(rest, global.configPath);
   }
   if (command === "messages") {
     return runMessagesCommand(rest, global.configPath);

@@ -111,7 +111,7 @@ Email data shares `phi.db` (schema version 4) with phone tables:
 - `email_imap_folders`: per-account/folder sync state (`uid_validity`, `uid_next`, `last_uid`, `last_sync_at`, `last_error`).
 - `email_fts`: external-content FTS5 table (`subject`, `from_text`, `to_text`, `cc_text`, `bcc_text`, `body`, `embed`, `attachments_text`) with trigram tokenizer and triggers.
 
-Schema version 4 migration from version 3 reads existing `email_messages.path` files into `raw`, drops rows whose files are missing, copies IMAP identity from the old `email_imap_messages` table, rewrites paths to `db://email/<id>`, and drops `email_imap_messages`. Maildir files can then be deleted; nothing reads them anymore.
+Schema version 4 migration from version 3 reads existing `email_messages.path` files into `raw`, drops rows whose files are missing, copies IMAP identity from the old `email_imap_messages` table, rewrites paths to `db://email/<id>`, and drops `email_imap_messages`. Maildir files can then be deleted; nothing reads them anymore. Migration runner/upgrade/rollback instructions are in `docs/migrations.md`.
 
 ## Compatibility notes
 

@@ -15,6 +15,8 @@ Each record states the context, the decision, the alternatives considered and th
 | D9 | Built-in IMAP sync service storing messages in SQLite | Depending on isync/mbsync or an IMAP library |
 | D10 | Raw email stored only in SQLite; no Maildir files | Keeping Maildir files and SQLite metadata as two sources of truth |
 | D11 | CLI export to common formats with batch file/directory output | Printing only to stdout or requiring separate tools |
+| D12 | Online SQLite snapshots with local/SSH/S3 backup targets and one-off overrides | Manual file copies, WAL-unsafe copies or cloud-only backup tooling |
+| D13 | Versioned migration runner with explicit `phi migrate` status/apply and pre-migration snapshots | Ad-hoc schema checks inside open paths with no rollback path |
 
 ## D1. Use TypeScript on Bun across the monorepo
 
@@ -165,3 +167,32 @@ Alternatives:
 - Always zip/tar batches: requires archive support and hides per-message files from normal tools.
 
 Consequences: One consistent `--output`/format convention across data commands; output writes create parent directories and report `wrote <path>` unless `--quiet`; phone/message and email exports are covered by CLI integration tests.
+
+
+## D12. Online SQLite snapshots with local/SSH/S3 backup targets and one-off overrides
+
+Context: `phi.db` holds phone messages, email raw blobs, labels, contacts and sync state. Copying the file while the daemon runs misses WAL state or copies a torn page; copying WAL sidecars by hand is error-prone. The host also needs remote copies for disk-loss recovery and ad-hoc backups without editing config.
+
+Decision: `phi backup` snapshots the database online with SQLite `VACUUM INTO` into `backup.dir` (default `${XDG_DATA_HOME}/phi/backups`), verifies `PRAGMA integrity_check`, sets mode `0600`, and prunes to `backup.keep` (default 14). `phi backup create` (or bare `phi backup`) pushes to all configured `[backup.targets.<name>]`: `local` directory, `ssh` via OpenSSH `BatchMode=yes` (mkdir/cat/ls over ssh), or S3-compatible via SigV4 over `fetch` with credentials from `*_env`/`*_file`/`.env`. One-off overrides for a single run: `--output FILE` (exact path, no prune), `--dir DIR`, `--target NAME`/`--targets`, `--no-targets`, `--keep N`, `--no-prune`, `--quiet`. `list`/`push`/`pull`/`prune` cover local and remote snapshots; `restore` requires services stopped, checks integrity, replaces the DB atomically and removes stale WAL/SHM sidecars.
+
+Alternatives:
+
+- Shell scripts around `cp`/`rsync`: unsafe while SQLite WAL is active and no integrity check or retention.
+- Only `litestream`/cloud backup: external daemon/storage coupling and no local/SSH target parity.
+- Always requiring explicit CLI flags: tedious for the common daily trigger, so defaults from config apply and flags override only for one-off runs.
+
+Consequences: Daily backup is one command; one-off backups stay local/exact when requested; remote targets are optional and independent. Snapshots are full copies (not incremental) and S3 encryption is transport-only today; remote retention/pruning is manual (`list`/`pull`; local prune only). Backup secrets resolve through `.env` fallback and stay redacted in `phi config`.
+
+## D13. Versioned migration runner with explicit `phi migrate` status/apply and pre-migration snapshots
+
+Context: Schema evolution started as inline version checks inside `openDatabase`. Automatic migration on open is convenient but leaves no explicit inspection point, no backup-before-upgrade path, and mixes schema definitions with store queries. Email v4 migration also reads legacy Maildir files, so users need clear instructions before and after upgrading.
+
+Decision: Move schema definitions and versioned `Migration` objects into `apps/mail/src/migrations.ts` with `MIGRATIONS`, `migrationStatus`, `getSchemaVersion` and `runMigrations`. `runMigrations` applies all pending versions in one transaction and advances `PRAGMA user_version` per step; `openDatabase` still runs it automatically. Add `phi migrate`: `--status` and `--dry-run` show current/latest/pending without changes; applying refuses while mail services run unless `--force`; `--backup` creates a local snapshot into `backup.dir` before applying; `--quiet` suppresses output. Document the explicit workflow and rollback in `docs/migrations.md`.
+
+Alternatives:
+
+- Keep inline version checks: works but no listing, no dry-run/status, no safe service check or backup hook.
+- Require manual migration before every open: breaks daily CLI usage and risks running queries against an older schema.
+- Use an external migration framework: another dependency for a handful of ordered SQL migrations; the runner is ~100 lines.
+
+Consequences: Upgrades remain automatic for convenience, while operators can inspect, back up, apply and roll back deliberately. Migration 4 imports readable legacy files into `email_messages.raw`, drops rows whose files disappeared, copies IMAP identity and drops `email_imap_messages`; later migrations append to the ordered array and bump `PRAGMA user_version`. Tests cover ordering, idempotency, newer-schema rejection, `phi migrate --status/--dry-run/--backup`, and rollback via `backup restore`.

@@ -282,6 +282,71 @@ password_env = "PHI_GMAIL_PASSWORD"
     expect(() => loadConfig({ configPath, env: { HOME: dir } })).toThrow("unterminated");
   });
 
+  test("parses backup config and resolves target secrets from env/.env", () => {
+    const dir = tempDir();
+    const configPath = path.join(dir, "phi.toml");
+    writeFileSync(path.join(dir, ".env"), "PHI_R2_KEY=dotenv-key\nPHI_R2_SECRET=dotenv-secret\n");
+    writeFileSync(
+      configPath,
+      `
+[backup]
+dir = "backups"
+keep = 3
+
+[backup.targets.disk]
+type = "local"
+path = "/mnt/backup/phi"
+
+[backup.targets.server]
+type = "ssh"
+host = "backup@example.com"
+path = "/srv/backups/phi"
+
+[backup.targets.r2]
+type = "s3"
+endpoint = "https://account.r2.cloudflarestorage.com/"
+bucket = "phi-backups"
+region = "auto"
+prefix = "phi"
+access_key_id_env = "PHI_R2_KEY"
+secret_access_key_env = "PHI_R2_SECRET"
+`,
+    );
+    const noSecrets = loadConfig({ configPath, resolveSecrets: false, env: { HOME: dir } });
+    expect(noSecrets.backup.dir).toBe(path.join(dir, "backups"));
+    expect(noSecrets.backup.keep).toBe(3);
+    expect(noSecrets.backup.targets).toHaveLength(3);
+    expect(noSecrets.backup.targets.find((t) => t.name === "r2")).toMatchObject({
+      type: "s3",
+      endpoint: "https://account.r2.cloudflarestorage.com",
+      bucket: "phi-backups",
+      prefix: "phi",
+      accessKeyId: undefined,
+      accessKeyIdConfigured: true,
+      secretAccessKeyConfigured: true,
+    });
+
+    const resolved = loadConfig({ configPath, resolveSecrets: "backup", env: { HOME: dir } });
+    expect(resolved.backup.targets.find((t) => t.name === "r2")).toMatchObject({
+      accessKeyId: "dotenv-key",
+      secretAccessKey: "dotenv-secret",
+    });
+
+    writeFileSync(
+      configPath,
+      `
+[backup.targets.bad]
+type = "s3"
+endpoint = "https://example.com"
+bucket = "b"
+`,
+    );
+    expect(() => loadConfig({ configPath, env: { HOME: dir } })).toThrow("access_key_id_env/file");
+    expect(() => loadConfig({ configPath, env: { HOME: dir } })).toThrow(
+      "secret_access_key_env/file",
+    );
+  });
+
   test("parses listen addresses", () => {
     expect(parseListenAddress("127.0.0.1:8787")).toEqual({ host: "127.0.0.1", port: 8787 });
     expect(parseListenAddress("[::1]:8080")).toEqual({ host: "::1", port: 8080 });

@@ -37,8 +37,22 @@ const GROUPS: Array<{ title: string; commands: Row[] }> = [
     ],
   },
   {
+    title: "Backup",
+    commands: [
+      ["backup [create]", "Create an online SQLite snapshot and push to targets"],
+      ["backup list", "List local or target snapshots"],
+      ["backup push [FILE]", "Upload a snapshot to configured targets"],
+      ["backup pull FILE", "Download a snapshot from a target"],
+      ["backup prune", "Delete old local snapshots"],
+      ["backup restore FILE", "Restore the database from a snapshot"],
+    ],
+  },
+  {
     title: "Config",
-    commands: [["config", "Pretty-print the effective config, including the database path"]],
+    commands: [
+      ["migrate", "Show or apply pending SQLite schema migrations"],
+      ["config", "Pretty-print the effective config, including the database path"],
+    ],
   },
 ];
 
@@ -247,6 +261,98 @@ const HELP: Record<string, CommandHelp> = {
       ["--verbose", "Show full gpg output"],
     ],
     examples: ["email verify signed.eml"],
+  },
+  backup: {
+    usage:
+      "[create] [--output FILE] [--dir DIR] [--target NAME]... [--no-targets] [--keep N] [--no-prune] [--quiet]",
+    description:
+      "Backup commands. Bare 'phi backup' or 'phi backup create' creates an online consistent snapshot (SQLite VACUUM INTO) in the configured backup.dir, prunes to backup.keep, and pushes to all configured targets. Flags override config for one-off backups: --output FILE writes an exact snapshot without pruning, --dir DIR changes location, --target/--targets selects targets, --no-targets/--local-only keeps it local, --keep N/--no-prune adjust retention.",
+    flags: [
+      ["-o, --output FILE", "Write a one-off snapshot to this exact path"],
+      ["--dir DIR", "Override local backup directory for this run"],
+      ["-t, --target NAME", "Push only to this target (repeatable)"],
+      ["--targets A,B", "Comma-separated target override"],
+      ["--no-targets, --local-only", "Skip remote uploads"],
+      ["-k, --keep N", "Override retention count"],
+      ["--no-prune", "Skip local pruning"],
+      ["--quiet", "Suppress created/pushed output"],
+    ],
+    examples: [
+      "backup",
+      "backup create",
+      "backup create --output /tmp/one-off.db --no-targets",
+      "backup create --target r2 --keep 7",
+    ],
+  },
+  "backup create": {
+    usage:
+      "[--output FILE] [--dir DIR] [--target NAME]... [--no-targets] [--keep N] [--no-prune] [--quiet]",
+    description:
+      "Create an online snapshot with VACUUM INTO, prune configured local snapshots and push to targets. Any flag overrides config for a one-off backup.",
+    flags: [
+      ["-o, --output FILE", "Exact snapshot path instead of backup.dir; skips local prune"],
+      ["--dir DIR", "Override backup.dir for this run"],
+      ["-t, --target NAME", "Push only to named target(s); repeatable"],
+      ["--no-targets", "Do not push anywhere"],
+      ["-k, --keep N", "Keep N newest snapshots in the target directory"],
+      ["--no-prune", "Do not delete old snapshots"],
+    ],
+    examples: ["backup", "backup create --output /tmp/phi-one-off.db --no-targets"],
+  },
+  "backup list": {
+    usage: "[--json] [--target NAME]",
+    description: "List local snapshots in backup.dir, or snapshots on a configured target.",
+    flags: [
+      ["--json", "Print JSON"],
+      ["-t, --target NAME", "List remote/target snapshots"],
+    ],
+    examples: ["backup list", "backup list --target r2"],
+  },
+  "backup push": {
+    usage: "[FILE] [--target NAME]... [--quiet]",
+    description:
+      "Upload a local snapshot (default: newest in backup.dir) to targets; default target is all configured.",
+    flags: [
+      ["-t, --target NAME", "Target override; repeatable"],
+      ["--quiet", "Suppress pushed lines"],
+    ],
+    examples: ["backup push", "backup push phi-20261230T143000Z.db --target disk"],
+  },
+  "backup pull": {
+    usage: "FILE --target NAME [--output FILE] [--quiet]",
+    description:
+      "Download a snapshot from a target into backup.dir or an exact file and verify integrity.",
+    flags: [
+      ["-t, --target NAME", "Target to pull from"],
+      ["-o, --output FILE", "Destination file (default backup.dir/FILE)"],
+    ],
+    examples: ["backup pull phi-20261230T143000Z.db --target r2"],
+  },
+  "backup prune": {
+    usage: "[--keep N] [--quiet]",
+    description: "Delete local snapshots beyond the newest N in backup.dir.",
+    flags: [["-k, --keep N", "Override backup.keep"]],
+    examples: ["backup prune", "backup prune --keep 3"],
+  },
+  "backup restore": {
+    usage: "FILE [--quiet]",
+    description:
+      "Restore the database from a snapshot after checking integrity; refuses while mail services are running.",
+    flags: [["--quiet", "Suppress restored line"]],
+    examples: ["backup restore phi-20261230T143000Z.db"],
+  },
+  migrate: {
+    usage: "[--status|--dry-run] [--backup] [--force] [--quiet] [--config PATH]",
+    description:
+      "Migration runner for phi.db. Automatic on open, but for explicit upgrades: phi down; phi backup create --output pre-migrate.db --no-targets; phi migrate --status; phi migrate [--backup]; phi up. --backup takes a local snapshot before applying pending migrations; refuses while services run unless --force.",
+    flags: [
+      ["--status", "Show current/latest schema and pending migrations without applying"],
+      ["--dry-run", "Show pending migrations without applying"],
+      ["--backup", "Create a local snapshot before applying pending migrations"],
+      ["--force", "Apply even if mail services are running"],
+      ["--quiet", "Suppress applied/snapshot lines"],
+    ],
+    examples: ["migrate --status", "migrate --backup", "migrate --dry-run"],
   },
   config: {
     usage: "[--json] [--output FILE] [--config PATH]",

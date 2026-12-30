@@ -40,3 +40,27 @@ token_env = "PHI_GB_TOKEN"
 # folders = ["INBOX"]
 # poll_interval_seconds = 60
 # enabled = true
+
+# Online backups (VACUUM INTO snapshots) and optional targets.
+# Run `phi backup` to snapshot, rotate and push; `phi migrate` for upgrades.
+# [backup]
+# dir = "~/.local/share/phi/backups"
+# keep = 14
+#
+# [backup.targets.disk]
+# type = "local"
+# path = "/mnt/backup/phi"
+#
+# [backup.targets.server]
+# type = "ssh"
+# host = "user@backup-host"
+# path = "/srv/backups/phi"
+#
+# [backup.targets.r2]
+# type = "s3"
+# endpoint = "https://<account>.r2.cloudflarestorage.com"
+# bucket = "phi-backups"
+# region = "auto"
+# prefix = "phi"
+# access_key_id_env = "PHI_R2_ACCESS_KEY_ID"
+# secret_access_key_env = "PHI_R2_SECRET_ACCESS_KEY"
