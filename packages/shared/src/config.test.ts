@@ -29,6 +29,7 @@ describe("config loading", () => {
     expect(config.mail.enabled).toBe(true);
     expect(config.mail.listen).toEqual({ host: "127.0.0.1", port: 8787 });
     expect(config.mail.sources).toEqual([]);
+    expect(config.mail.accounts).toEqual([]);
     expect(config.mail.databasePath).toBe(getPhiPaths({ HOME: dir }).databasePath);
   });
 
@@ -127,6 +128,104 @@ listen = "0.0.0.0:8787"
 `,
     );
     expect(() => loadConfig({ configPath, env: { HOME: dir } })).toThrow("loopback");
+  });
+
+  test("parses IMAP accounts with secret modes and validates fields", () => {
+    const dir = tempDir();
+    const configPath = path.join(dir, "phi.toml");
+    writeFileSync(path.join(dir, "gmail.pass"), "app-password\n");
+    writeFileSync(
+      configPath,
+      `
+[services.mail]
+listen = "0.0.0.0:8787"
+auth_token_env = "PHI_API_TOKEN"
+
+[mail.sources.us-line]
+country = "US"
+phone_number = "+12025550123"
+token_env = "PHI_US_TOKEN"
+
+[mail.accounts.gmail]
+host = "imap.gmail.com"
+username = "me@gmail.com"
+password_file = "gmail.pass"
+maildir = "gmail"
+folders = ["INBOX", "[Gmail]/All Mail"]
+poll_interval_seconds = 30
+
+[mail.accounts.disabled]
+host = "imap.example.com"
+username = "x"
+password_env = "OTHER_PASSWORD"
+enabled = false
+`,
+    );
+    const accountsOnly = loadConfig({ configPath, resolveSecrets: "accounts", env: { HOME: dir } });
+    expect(accountsOnly.mail.accounts).toEqual([
+      {
+        name: "gmail",
+        type: "imap",
+        host: "imap.gmail.com",
+        port: 993,
+        tls: true,
+        username: "me@gmail.com",
+        password: "app-password",
+        maildir: "gmail",
+        folders: ["INBOX", "[Gmail]/All Mail"],
+        pollIntervalSeconds: 30,
+      },
+    ]);
+    expect(accountsOnly.mail.sources[0]?.token).toBe("");
+    expect(accountsOnly.mail.authToken).toBeUndefined();
+
+    const noSecrets = loadConfig({ configPath, resolveSecrets: false, env: { HOME: dir } });
+    expect(noSecrets.mail.accounts[0]?.password).toBe("");
+    expect(() =>
+      loadConfig({
+        configPath,
+        env: { HOME: dir, PHI_US_TOKEN: "token", PHI_API_TOKEN: "api" },
+      }),
+    ).not.toThrow();
+    expect(() => loadConfig({ configPath, env: { HOME: dir } })).toThrow("PHI_API_TOKEN");
+
+    writeFileSync(
+      configPath,
+      `
+[mail.accounts.bad]
+host = "imap.example.com"
+username = "x"
+password_env = "PASS"
+maildir = "../escape"
+`,
+    );
+    expect(() => loadConfig({ configPath, env: { HOME: dir, PASS: "secret" } })).toThrow("maildir");
+
+    writeFileSync(
+      configPath,
+      `
+[mail.accounts.bad]
+host = "imap.example.com"
+username = "x"
+password_env = "PASS"
+poll_interval_seconds = 1
+`,
+    );
+    expect(() => loadConfig({ configPath, env: { HOME: dir, PASS: "secret" } })).toThrow(
+      "poll_interval_seconds",
+    );
+
+    writeFileSync(
+      configPath,
+      `
+[mail.accounts.bad]
+host = "imap.example.com"
+username = "x"
+`,
+    );
+    expect(() => loadConfig({ configPath, env: { HOME: dir } })).toThrow(
+      "password_env or password_file",
+    );
   });
 
   test("parses listen addresses", () => {

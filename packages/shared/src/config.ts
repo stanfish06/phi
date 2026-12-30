@@ -28,9 +28,24 @@ const ServicesSchema = Schema.Struct({
   ),
 });
 
+const ImapAccountSchema = Schema.Struct({
+  type: Schema.optional(Schema.Literals(["imap"])),
+  host: Schema.String,
+  port: Schema.optional(Schema.Number),
+  tls: Schema.optional(Schema.Boolean),
+  username: Schema.String,
+  password_env: Schema.optional(Schema.String),
+  password_file: Schema.optional(Schema.String),
+  maildir: Schema.optional(Schema.String),
+  folders: Schema.optional(Schema.Array(Schema.String)),
+  poll_interval_seconds: Schema.optional(Schema.Number),
+  enabled: Schema.optional(Schema.Boolean),
+});
+
 const MailSchema = Schema.Struct({
   database: Schema.optional(Schema.String),
   sources: Schema.optional(Schema.Record(Schema.String, SourceSchema)),
+  accounts: Schema.optional(Schema.Record(Schema.String, ImapAccountSchema)),
 });
 
 const RawConfigSchema = Schema.Struct({
@@ -56,12 +71,26 @@ export interface MailListen {
   port: number;
 }
 
+export interface ImapAccountConfig {
+  name: string;
+  type: "imap";
+  host: string;
+  port: number;
+  tls: boolean;
+  username: string;
+  password: string;
+  maildir: string;
+  folders: string[];
+  pollIntervalSeconds: number;
+}
+
 export interface MailConfig {
   enabled: boolean;
   listen: MailListen;
   authToken?: string;
   databasePath: string;
   sources: PhoneSourceConfig[];
+  accounts: ImapAccountConfig[];
 }
 
 export interface PhiConfig {
@@ -84,7 +113,7 @@ export interface LoadConfigOptions {
   configPath?: string;
   env?: Record<string, string | undefined>;
   cwd?: string;
-  resolveSecrets?: boolean;
+  resolveSecrets?: boolean | "accounts";
 }
 
 export function getPhiPaths(env: Record<string, string | undefined> = process.env): PhiPaths {
@@ -196,8 +225,10 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
 
   const mailService = parsed.services?.mail;
   const listen = parseListenAddress(mailService?.listen ?? "127.0.0.1:8787");
-  const resolveSecrets = options.resolveSecrets ?? true;
-  const authToken = resolveSecrets
+  const secretMode = options.resolveSecrets ?? true;
+  const resolveAll = secretMode === true;
+  const resolveAccounts = secretMode === true || secretMode === "accounts";
+  const authToken = resolveAll
     ? resolveSecretRef(
         "services.mail.auth_token",
         mailService?.auth_token_env,
@@ -207,7 +238,7 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
         false,
       )
     : undefined;
-  if (!isLoopbackHost(listen.host) && !authToken) {
+  if (resolveAll && !isLoopbackHost(listen.host) && !authToken) {
     throw new Error(
       "services.mail.listen is not loopback; set services.mail.auth_token_env or services.mail.auth_token_file",
     );
@@ -237,7 +268,7 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
         `mail.sources.${name}.phone_number: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
-    const token = resolveSecrets
+    const token = resolveAll
       ? (resolveSecretRef(
           `mail.sources.${name}.token`,
           source.token_env,
@@ -259,6 +290,82 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
     });
   }
 
+  const accounts: ImapAccountConfig[] = [];
+  for (const [name, account] of Object.entries(parsed.mail?.accounts ?? {})) {
+    if (account.enabled === false) continue;
+    const host = account.host.trim();
+    if (!host) throw new Error(`mail.accounts.${name}.host must not be empty`);
+    const username = account.username.trim();
+    if (!username) throw new Error(`mail.accounts.${name}.username must not be empty`);
+    const port = account.port ?? 993;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error(`mail.accounts.${name}.port must be an integer between 1 and 65535`);
+    }
+    if (!account.password_env && !account.password_file) {
+      throw new Error(`mail.accounts.${name}: set password_env or password_file`);
+    }
+    if (account.password_env && account.password_file) {
+      throw new Error(`mail.accounts.${name}: set only one of password_env and password_file`);
+    }
+    const password = resolveAccounts
+      ? (resolveSecretRef(
+          `mail.accounts.${name}.password`,
+          account.password_env,
+          account.password_file,
+          env,
+          baseDir,
+          true,
+        ) as string)
+      : "";
+    const rawMaildir = (account.maildir ?? name).trim();
+    if (!rawMaildir) throw new Error(`mail.accounts.${name}.maildir must not be empty`);
+    if (path.isAbsolute(rawMaildir) || rawMaildir.startsWith("~")) {
+      throw new Error(
+        `mail.accounts.${name}.maildir must be relative to the configured email maildir root`,
+      );
+    }
+    const normalizedMaildir = path.posix.normalize(rawMaildir.replaceAll("\\", "/"));
+    if (
+      normalizedMaildir === "." ||
+      normalizedMaildir === ".." ||
+      normalizedMaildir.startsWith("../")
+    ) {
+      throw new Error(`mail.accounts.${name}.maildir must stay inside the email maildir root`);
+    }
+    const rawFolders = account.folders ?? ["INBOX"];
+    if (rawFolders.length === 0) {
+      throw new Error(`mail.accounts.${name}.folders must not be empty`);
+    }
+    const folders: string[] = [];
+    for (const folder of rawFolders) {
+      const trimmed = folder.trim();
+      if (!trimmed) throw new Error(`mail.accounts.${name}.folders contains an empty folder name`);
+      if (!folders.includes(trimmed)) folders.push(trimmed);
+    }
+    const pollIntervalSeconds = account.poll_interval_seconds ?? 60;
+    if (
+      !Number.isInteger(pollIntervalSeconds) ||
+      pollIntervalSeconds < 5 ||
+      pollIntervalSeconds > 86400
+    ) {
+      throw new Error(
+        `mail.accounts.${name}.poll_interval_seconds must be an integer between 5 and 86400`,
+      );
+    }
+    accounts.push({
+      name,
+      type: "imap",
+      host,
+      port,
+      tls: account.tls ?? true,
+      username,
+      password,
+      maildir: normalizedMaildir,
+      folders,
+      pollIntervalSeconds,
+    });
+  }
+
   return {
     configPath,
     configExists,
@@ -268,6 +375,7 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
       authToken,
       databasePath,
       sources,
+      accounts,
     },
   };
 }
