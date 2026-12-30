@@ -6,7 +6,7 @@ import type { CountryCode } from "libphonenumber-js";
 import { normalizeCountry, parseE164PhoneNumber } from "./phone";
 
 const SourceSchema = Schema.Struct({
-  type: Schema.Literals(["iphone", "virtual-phone"]),
+  type: Schema.optional(Schema.Literals(["webhook"])),
   country: Schema.String,
   phone_number: Schema.String,
   device_id: Schema.optional(Schema.String),
@@ -38,7 +38,7 @@ const RawConfigSchema = Schema.Struct({
   mail: Schema.optional(MailSchema),
 });
 
-export type PhoneSourceType = "iphone" | "virtual-phone";
+export type PhoneSourceType = "webhook";
 
 export interface PhoneSourceConfig {
   name: string;
@@ -243,7 +243,7 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
     ) as string;
     sources.push({
       name,
-      type: source.type,
+      type: source.type ?? "webhook",
       country,
       phoneNumber,
       deviceId: source.device_id,

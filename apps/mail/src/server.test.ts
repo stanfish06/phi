@@ -31,25 +31,25 @@ function setup(options: { apiAuth?: boolean } = {}) {
 listen = "127.0.0.1:8787"
 ${authLine}
 
-[mail.sources.iphone]
-type = "iphone"
+[mail.sources.us-line]
+type = "webhook"
 country = "US"
 phone_number = "+12025550123"
-token_env = "PHI_TEST_IPHONE_TOKEN"
+token_env = "PHI_TEST_US_TOKEN"
 
-[mail.sources.virtual-cn]
-type = "virtual-phone"
+[mail.sources.cn-line]
+type = "webhook"
 country = "CN"
 phone_number = "+8613800138000"
-token_env = "PHI_TEST_VIRTUAL_TOKEN"
+token_env = "PHI_TEST_CN_TOKEN"
 `,
   );
   const config = loadConfig({
     configPath,
     env: {
       HOME: dir,
-      PHI_TEST_IPHONE_TOKEN: "iphone-secret",
-      PHI_TEST_VIRTUAL_TOKEN: "virtual-secret",
+      PHI_TEST_US_TOKEN: "us-secret",
+      PHI_TEST_CN_TOKEN: "cn-secret",
       PHI_TEST_API_TOKEN: "api-secret",
     },
   });
@@ -72,9 +72,9 @@ async function postJson(
 }
 
 describe("mail server", () => {
-  test("ingests iphone messages idempotently and exposes messages over REST", async () => {
+  test("ingests JSON gateway messages idempotently and exposes messages over REST", async () => {
     const { instance } = setup();
-    const url = `${instance.url}/api/hooks/sms/iphone`;
+    const url = `${instance.url}/api/hooks/sms/us-line`;
     const payload = {
       content: "Your verification code is 123456",
       text: "Your verification code is 123456",
@@ -82,7 +82,7 @@ describe("mail server", () => {
       date: "2026-01-02T03:04:05Z",
     };
     const first = await postJson(url, payload, {
-      Authorization: "Bearer iphone-secret",
+      Authorization: "Bearer us-secret",
       "Idempotency-Key": "fwrd-msg-1",
     });
     expect(first.status).toBe(201);
@@ -90,7 +90,7 @@ describe("mail server", () => {
     expect(firstBody.deduped).toBe(false);
 
     const duplicate = await postJson(url, payload, {
-      Authorization: "Bearer iphone-secret",
+      Authorization: "Bearer us-secret",
       "Idempotency-Key": "fwrd-msg-1",
     });
     expect(duplicate.status).toBe(200);
@@ -99,7 +99,7 @@ describe("mail server", () => {
     const unauthorized = await postJson(url, payload);
     expect(unauthorized.status).toBe(401);
 
-    const queryToken = await postJson(`${url}?token=iphone-secret`, {
+    const queryToken = await postJson(`${url}?token=us-secret`, {
       content: "hello from shortcut",
       sender: "Google",
       date: "2026-01-02T03:04:05Z",
@@ -109,7 +109,7 @@ describe("mail server", () => {
     const health = await fetch(`${instance.url}/health`);
     expect(await health.json()).toEqual({ status: "ok", database: "ok", sources: 2 });
 
-    const list = await fetch(`${instance.url}/messages?q=verification&source=iphone`);
+    const list = await fetch(`${instance.url}/messages?q=verification&source=us-line`);
     expect(list.status).toBe(200);
     const listBody = (await list.json()) as {
       items: { id: number; body: string; source: string; country: string; receivedAt: string }[];
@@ -119,7 +119,7 @@ describe("mail server", () => {
     expect(listBody.items[0]).toMatchObject({
       id: firstBody.id,
       body: "Your verification code is 123456",
-      source: "iphone",
+      source: "us-line",
       country: "US",
       receivedAt: "2026-01-02T03:04:05.000Z",
     });
@@ -131,7 +131,7 @@ describe("mail server", () => {
     expect((await fetch(`${instance.url}/messages/999`)).status).toBe(404);
   });
 
-  test("ingests virtual-phone form webhooks and filters by country", async () => {
+  test("ingests form webhooks and filters by country", async () => {
     const { instance } = setup();
     const body = new URLSearchParams({
       MessageSid: "SM-1",
@@ -140,7 +140,7 @@ describe("mail server", () => {
       Body: "银行验证码 654321",
       DateSent: "2026-01-03T04:05:06Z",
     });
-    const response = await fetch(`${instance.url}/api/hooks/sms/virtual-cn?token=virtual-secret`, {
+    const response = await fetch(`${instance.url}/api/hooks/sms/cn-line?token=cn-secret`, {
       method: "POST",
       headers: { "content-type": "application/x-www-form-urlencoded" },
       body: body.toString(),
@@ -156,7 +156,7 @@ describe("mail server", () => {
       from: "+8613800138001",
       fromRaw: "13800138001",
       body: "银行验证码 654321",
-      source: "virtual-cn",
+      source: "cn-line",
     });
   });
 
@@ -171,19 +171,19 @@ describe("mail server", () => {
     const list = await fetch(`${instance.url}/messages?token=api-secret`);
     expect(list.status).toBe(200);
 
-    const hook = await fetch(`${instance.url}/api/hooks/sms/iphone?token=iphone-secret`, {
+    const hook = await fetch(`${instance.url}/api/hooks/sms/us-line?token=us-secret`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ content: "auth works" }),
     });
     expect(hook.status).toBe(201);
 
-    const unknown = await postJson(`${instance.url}/api/hooks/sms/missing?token=iphone-secret`, {
+    const unknown = await postJson(`${instance.url}/api/hooks/sms/missing?token=us-secret`, {
       content: "x",
     });
     expect(unknown.status).toBe(404);
 
-    const badJson = await fetch(`${instance.url}/api/hooks/sms/iphone?token=iphone-secret`, {
+    const badJson = await fetch(`${instance.url}/api/hooks/sms/us-line?token=us-secret`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: "{not json",
@@ -193,7 +193,7 @@ describe("mail server", () => {
     const badLimit = await fetch(`${instance.url}/messages?limit=9999&token=api-secret`);
     expect(badLimit.status).toBe(400);
 
-    const wrongMethod = await fetch(`${instance.url}/api/hooks/sms/iphone`);
+    const wrongMethod = await fetch(`${instance.url}/api/hooks/sms/us-line`);
     expect(wrongMethod.status).toBe(405);
   });
 });

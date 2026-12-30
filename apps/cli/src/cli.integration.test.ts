@@ -51,17 +51,17 @@ describe("phi CLI lifecycle", () => {
 [services.mail]
 listen = "127.0.0.1:${port}"
 
-[mail.sources.iphone]
-type = "iphone"
+[mail.sources.us-line]
+type = "webhook"
 country = "US"
 phone_number = "+12025550123"
-token_env = "PHI_TEST_IPHONE_TOKEN"
+token_env = "PHI_TEST_US_TOKEN"
 
-[mail.sources.virtual-cn]
-type = "virtual-phone"
+[mail.sources.cn-line]
+type = "webhook"
 country = "CN"
 phone_number = "+8613800138000"
-token_env = "PHI_TEST_VIRTUAL_TOKEN"
+token_env = "PHI_TEST_CN_TOKEN"
 `,
     );
     const env = {
@@ -69,8 +69,8 @@ token_env = "PHI_TEST_VIRTUAL_TOKEN"
       XDG_CONFIG_HOME: path.join(dir, "config"),
       XDG_DATA_HOME: path.join(dir, "data"),
       XDG_STATE_HOME: path.join(dir, "state"),
-      PHI_TEST_IPHONE_TOKEN: "iphone-secret",
-      PHI_TEST_VIRTUAL_TOKEN: "virtual-secret",
+      PHI_TEST_US_TOKEN: "us-secret",
+      PHI_TEST_CN_TOKEN: "cn-secret",
     };
     const configArgs = ["--config", configPath];
     try {
@@ -83,25 +83,22 @@ token_env = "PHI_TEST_VIRTUAL_TOKEN"
       expect(status.code).toBe(0);
       expect(status.stdout.trim()).toMatch(/^mail running pid=\d+$/);
 
-      const iphone = await fetch(
-        `http://127.0.0.1:${port}/api/hooks/sms/iphone?token=iphone-secret`,
-        {
-          method: "POST",
-          headers: {
-            "content-type": "application/json",
-            "Idempotency-Key": "cli-msg-1",
-          },
-          body: JSON.stringify({
-            content: "Your code is 445566",
-            sender: "(202) 555-0100",
-            date: "2026-01-02T03:04:05Z",
-          }),
+      const usLine = await fetch(`http://127.0.0.1:${port}/api/hooks/sms/us-line?token=us-secret`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "Idempotency-Key": "cli-msg-1",
         },
-      );
-      expect(iphone.status).toBe(201);
+        body: JSON.stringify({
+          content: "Your code is 445566",
+          sender: "(202) 555-0100",
+          date: "2026-01-02T03:04:05Z",
+        }),
+      });
+      expect(usLine.status).toBe(201);
 
       const virtual = await fetch(
-        `http://127.0.0.1:${port}/api/hooks/sms/virtual-cn?token=virtual-secret`,
+        `http://127.0.0.1:${port}/api/hooks/sms/cn-line?token=cn-secret`,
         {
           method: "POST",
           headers: { "content-type": "application/x-www-form-urlencoded" },
@@ -127,8 +124,8 @@ token_env = "PHI_TEST_VIRTUAL_TOKEN"
       );
       expect(query.code).toBe(0);
       expect(JSON.parse(query.stdout)).toEqual([
-        { source: "iphone", country: "US", body: "Your code is 445566" },
-        { source: "virtual-cn", country: "CN", body: "银行验证码 778899" },
+        { source: "us-line", country: "US", body: "Your code is 445566" },
+        { source: "cn-line", country: "CN", body: "银行验证码 778899" },
       ]);
 
       const fts = await runCli(

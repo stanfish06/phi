@@ -32,7 +32,7 @@ describe("config loading", () => {
     expect(config.mail.databasePath).toBe(getPhiPaths({ HOME: dir }).databasePath);
   });
 
-  test("parses iphone and virtual-phone sources with env and file secrets", () => {
+  test("parses webhook sources with env and file secrets", () => {
     const dir = tempDir();
     const tokenFile = path.join(dir, "virtual.token");
     writeFileSync(tokenFile, "file-secret\n");
@@ -44,14 +44,14 @@ describe("config loading", () => {
 listen = "127.0.0.1:9000"
 auth_token_env = "PHI_API_TOKEN"
 
-[mail.sources.iphone]
-type = "iphone"
+[mail.sources.us-line]
+type = "webhook"
 country = "US"
 phone_number = "+12025550123"
-token_env = "PHI_IPHONE_TOKEN"
+token_env = "PHI_US_TOKEN"
 
-[mail.sources.virtual]
-type = "virtual-phone"
+[mail.sources.cn-line]
+type = "webhook"
 country = "cn"
 phone_number = "+8613800138000"
 token_file = "virtual.token"
@@ -63,25 +63,25 @@ device_id = "line-1"
       env: {
         HOME: dir,
         PHI_API_TOKEN: "api-secret",
-        PHI_IPHONE_TOKEN: "iphone-secret",
+        PHI_US_TOKEN: "us-secret",
       },
     });
     expect(config.mail.listen).toEqual({ host: "127.0.0.1", port: 9000 });
     expect(config.mail.authToken).toBe("api-secret");
     expect(config.mail.sources).toEqual([
       {
-        name: "iphone",
-        type: "iphone",
+        name: "us-line",
+        type: "webhook",
         country: "US",
         phoneNumber: "+12025550123",
-        token: "iphone-secret",
+        token: "us-secret",
         deviceId: undefined,
         simSlot: undefined,
         carrier: undefined,
       },
       {
-        name: "virtual",
-        type: "virtual-phone",
+        name: "cn-line",
+        type: "webhook",
         country: "CN",
         phoneNumber: "+8613800138000",
         token: "file-secret",
@@ -98,8 +98,8 @@ device_id = "line-1"
     writeFileSync(
       configPath,
       `
-[mail.sources.iphone]
-type = "iphone"
+[mail.sources.us-line]
+type = "webhook"
 country = "US"
 phone_number = "+12025550123"
 token_env = "MISSING_TOKEN"
@@ -111,7 +111,7 @@ token_env = "MISSING_TOKEN"
       configPath,
       `
 [mail.sources.bad]
-type = "iphone"
+type = "webhook"
 country = "ZZ"
 phone_number = "123"
 token_env = "TOKEN"

@@ -1,6 +1,6 @@
 import type { Database } from "bun:sqlite";
 import type { ErrorResponse, MessageListQuery, MessageListResponse, PhiConfig } from "@phi/shared";
-import { PayloadError, extractRequestToken, parseSourceWebhook, tokensEqual } from "./adapters";
+import { PayloadError, extractRequestToken, parseWebhookPayload, tokensEqual } from "./adapters";
 import { getMessage, insertMessage, listMessages, openDatabase, upsertLine } from "./store";
 
 export interface MailServerOptions {
@@ -136,7 +136,7 @@ export function startMailServer(config: PhiConfig, options: MailServerOptions = 
           return errorResponse("payload too large", 413);
         }
         const rawBody = await request.text();
-        const parsed = parseSourceWebhook(
+        const parsed = parseWebhookPayload(
           source,
           rawBody,
           request.headers.get("content-type"),

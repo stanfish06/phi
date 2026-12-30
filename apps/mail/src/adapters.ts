@@ -103,36 +103,17 @@ export interface ParsedWebhook {
   message: InboundMessage;
 }
 
-export function parseIphoneWebhook(
-  source: PhoneSourceConfig,
-  rawBody: string,
-  headers: Headers,
-): ParsedWebhook {
-  const data = parseBodyObject(rawBody, "application/json");
-  const body = pickString(data, ["content", "text", "message", "body"]);
-  if (body === undefined) throw new PayloadError("message body is missing");
-  const sender = pickString(data, ["sender", "from", "phone", "phone_number"]);
-  const receivedAt = parseReceivedAt(data, ["receivedat", "received_at", "timestamp", "date"]);
-  const explicitId =
-    headers.get("idempotency-key") ?? pickString(data, ["id", "messageid", "message_id", "smsid"]);
-  const providerMessageId = explicitId ?? sha256(rawBody);
-  return {
-    body: data,
-    message: {
-      providerMessageId,
-      ...resolveSender(source, sender),
-      to: source.phoneNumber,
-      body,
-      receivedAt,
-      raw: data,
-    },
-  };
-}
-
-export function parseVirtualPhoneWebhook(
+/**
+ * Parses the shared inbound SMS webhook format used by every gateway:
+ * Android forwarders, iPhone automations, serial modems, virtual number
+ * providers and CPaaS callbacks. Field lookup is case-insensitive and accepts
+ * the common aliases listed in the project docs.
+ */
+export function parseWebhookPayload(
   source: PhoneSourceConfig,
   rawBody: string,
   contentType: string | null,
+  headers: Headers,
 ): ParsedWebhook {
   const data = parseBodyObject(rawBody, contentType);
   const body = requireBody(data);
@@ -147,15 +128,9 @@ export function parseVirtualPhoneWebhook(
     "source",
   ]);
   const recipient = pickString(data, ["to", "recipient", "to_e164", "toe164", "destination"]);
-  const explicitId = pickString(data, [
-    "id",
-    "messageid",
-    "message_id",
-    "messagesid",
-    "smssid",
-    "smsid",
-    "sid",
-  ]);
+  const explicitId =
+    headers.get("idempotency-key") ??
+    pickString(data, ["id", "messageid", "message_id", "messagesid", "smssid", "smsid", "sid"]);
   const providerMessageId = explicitId ?? sha256(rawBody);
   const receivedAt = parseReceivedAt(data, [
     "receivedat",
@@ -179,21 +154,6 @@ export function parseVirtualPhoneWebhook(
       raw: data,
     },
   };
-}
-
-export function parseSourceWebhook(
-  source: PhoneSourceConfig,
-  rawBody: string,
-  contentType: string | null,
-  headers: Headers,
-): ParsedWebhook {
-  if (source.type === "iphone") {
-    if (contentType && !contentType.toLowerCase().includes("application/json")) {
-      throw new PayloadError("iphone webhook requires application/json");
-    }
-    return parseIphoneWebhook(source, rawBody, headers);
-  }
-  return parseVirtualPhoneWebhook(source, rawBody, contentType);
 }
 
 export function tokensEqual(expected: string, provided: string): boolean {

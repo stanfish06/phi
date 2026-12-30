@@ -19,17 +19,17 @@ function tempDbPath(): string {
   return path.join(dir, "nested", "phi.db");
 }
 
-const iphoneLine: PhoneSourceConfig = {
-  name: "iphone",
-  type: "iphone",
+const usLine: PhoneSourceConfig = {
+  name: "webhook",
+  type: "webhook",
   country: "US",
   phoneNumber: "+12025550123",
   token: "secret",
 };
 
-const virtualLine: PhoneSourceConfig = {
-  name: "virtual-cn",
-  type: "virtual-phone",
+const cnLine: PhoneSourceConfig = {
+  name: "cn-line",
+  type: "webhook",
   country: "CN",
   phoneNumber: "+8613800138000",
   token: "secret",
@@ -52,17 +52,17 @@ describe("message store", () => {
   test("inserts messages, dedupes by source message id, and joins line data", () => {
     const db = openDatabase(tempDbPath());
     openDbs.push(db);
-    upsertLine(db, iphoneLine);
-    upsertLine(db, virtualLine);
+    upsertLine(db, usLine);
+    upsertLine(db, cnLine);
 
-    const first = insertMessage(db, "iphone", message());
-    const duplicate = insertMessage(db, "iphone", message());
+    const first = insertMessage(db, "webhook", message());
+    const duplicate = insertMessage(db, "webhook", message());
     expect(first.deduped).toBe(false);
     expect(duplicate).toEqual({ id: first.id, deduped: true });
 
     const otherLine = insertMessage(
       db,
-      "virtual-cn",
+      "cn-line",
       message({ providerMessageId: "msg-1", from: null, fromRaw: "95588", to: "+8613800138000" }),
     );
     expect(otherLine.deduped).toBe(false);
@@ -70,7 +70,7 @@ describe("message store", () => {
 
     const record = getMessage(db, first.id);
     expect(record).not.toBeNull();
-    expect(record?.source).toBe("iphone");
+    expect(record?.source).toBe("webhook");
     expect(record?.country).toBe("US");
     expect(record?.linePhone).toBe("+12025550123");
     expect(record?.from).toBe("+12025550100");
@@ -81,12 +81,12 @@ describe("message store", () => {
   test("searches with FTS5 and filters by source, country, sender and time range", () => {
     const db = openDatabase(tempDbPath());
     openDbs.push(db);
-    upsertLine(db, iphoneLine);
-    upsertLine(db, virtualLine);
-    insertMessage(db, "iphone", message({ providerMessageId: "m1" }));
+    upsertLine(db, usLine);
+    upsertLine(db, cnLine);
+    insertMessage(db, "webhook", message({ providerMessageId: "m1" }));
     insertMessage(
       db,
-      "iphone",
+      "webhook",
       message({
         providerMessageId: "m2",
         body: "Dinner at seven?",
@@ -97,7 +97,7 @@ describe("message store", () => {
     );
     insertMessage(
       db,
-      "virtual-cn",
+      "cn-line",
       message({
         providerMessageId: "m3",
         body: "银行验证码 654321",
@@ -116,7 +116,7 @@ describe("message store", () => {
     const shortChinese = listMessages(db, { q: "验证" });
     expect(shortChinese.items.map((m) => m.providerMessageId)).toEqual(["m3"]);
 
-    const bySource = listMessages(db, { source: "iphone", limit: 1 });
+    const bySource = listMessages(db, { source: "webhook", limit: 1 });
     expect(bySource.items.map((m) => m.providerMessageId)).toEqual(["m2"]);
     expect(bySource.hasMore).toBe(true);
 

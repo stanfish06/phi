@@ -1,32 +1,32 @@
 import { describe, expect, test } from "bun:test";
 import type { PhoneSourceConfig } from "@phi/shared";
-import { extractRequestToken, parseSourceWebhook, tokensEqual } from "./adapters";
+import { extractRequestToken, parseWebhookPayload, tokensEqual } from "./adapters";
 
-const iphoneSource: PhoneSourceConfig = {
-  name: "iphone",
-  type: "iphone",
+const usLine: PhoneSourceConfig = {
+  name: "us-line",
+  type: "webhook",
   country: "US",
   phoneNumber: "+12025550123",
   token: "secret",
 };
 
-const virtualSource: PhoneSourceConfig = {
-  name: "virtual-cn",
-  type: "virtual-phone",
+const cnLine: PhoneSourceConfig = {
+  name: "cn-line",
+  type: "webhook",
   country: "CN",
   phoneNumber: "+8613800138000",
   token: "secret",
 };
 
-describe("iphone webhook adapter", () => {
-  test("parses Fwrd payload with sender, content and idempotency key", () => {
+describe("webhook payload adapter", () => {
+  test("parses iOS JSON payload with sender, content and idempotency key", () => {
     const raw = JSON.stringify({
       content: "Your code is 123456",
       text: "Your code is 123456",
       sender: "(202) 555-0100",
     });
-    const parsed = parseSourceWebhook(
-      iphoneSource,
+    const parsed = parseWebhookPayload(
+      usLine,
       raw,
       "application/json",
       new Headers({ "Idempotency-Key": "fwrd-1" }),
@@ -42,9 +42,28 @@ describe("iphone webhook adapter", () => {
     expect(parsed.message.receivedAt).toBeLessThanOrEqual(Date.now());
   });
 
+  test("parses Android SMS gateway JSON payload", () => {
+    const raw = JSON.stringify({
+      messageId: "smsgate-1",
+      message: "message body",
+      sender: "(202) 555-0100",
+      recipient: "(202) 555-0123",
+      receivedAt: "2026-01-02T03:04:05Z",
+    });
+    const parsed = parseWebhookPayload(usLine, raw, "application/json", new Headers());
+    expect(parsed.message).toMatchObject({
+      providerMessageId: "smsgate-1",
+      from: "+12025550100",
+      fromRaw: "(202) 555-0100",
+      to: "+12025550123",
+      body: "message body",
+      receivedAt: Date.UTC(2026, 0, 2, 3, 4, 5),
+    });
+  });
+
   test("handles missing sender, non-phone sender and missing id", () => {
-    const noSender = parseSourceWebhook(
-      iphoneSource,
+    const noSender = parseWebhookPayload(
+      usLine,
       JSON.stringify({ content: "hello" }),
       "application/json",
       new Headers(),
@@ -53,8 +72,8 @@ describe("iphone webhook adapter", () => {
     expect(noSender.message.fromRaw).toBeNull();
     expect(noSender.message.providerMessageId).toHaveLength(64);
 
-    const alphaSender = parseSourceWebhook(
-      iphoneSource,
+    const alphaSender = parseWebhookPayload(
+      usLine,
       JSON.stringify({ text: "hello", sender: "Google", date: "2026-01-02T03:04:05Z" }),
       "application/json",
       new Headers(),
@@ -64,27 +83,6 @@ describe("iphone webhook adapter", () => {
     expect(alphaSender.message.receivedAt).toBe(Date.UTC(2026, 0, 2, 3, 4, 5));
   });
 
-  test("rejects missing body and non-JSON requests", () => {
-    expect(() =>
-      parseSourceWebhook(
-        iphoneSource,
-        JSON.stringify({ sender: "x" }),
-        "application/json",
-        new Headers(),
-      ),
-    ).toThrow("message body is missing");
-    expect(() =>
-      parseSourceWebhook(
-        iphoneSource,
-        "text=hello",
-        "application/x-www-form-urlencoded",
-        new Headers(),
-      ),
-    ).toThrow("application/json");
-  });
-});
-
-describe("virtual-phone webhook adapter", () => {
   test("parses generic JSON payloads", () => {
     const raw = JSON.stringify({
       id: "virt-1",
@@ -93,7 +91,7 @@ describe("virtual-phone webhook adapter", () => {
       text: "dinner tomorrow?",
       timestamp: 1767323045,
     });
-    const parsed = parseSourceWebhook(virtualSource, raw, "application/json", new Headers());
+    const parsed = parseWebhookPayload(cnLine, raw, "application/json", new Headers());
     expect(parsed.message).toMatchObject({
       providerMessageId: "virt-1",
       from: "+8613800138001",
@@ -105,11 +103,6 @@ describe("virtual-phone webhook adapter", () => {
   });
 
   test("parses form-encoded provider payloads", () => {
-    const usVirtualSource: PhoneSourceConfig = {
-      ...virtualSource,
-      country: "US",
-      phoneNumber: "+12025550123",
-    };
     const raw = new URLSearchParams({
       MessageSid: "SM123",
       From: "(202) 555-0100",
@@ -117,8 +110,8 @@ describe("virtual-phone webhook adapter", () => {
       Body: "form message",
       DateSent: "2026-01-02T03:04:05Z",
     }).toString();
-    const parsed = parseSourceWebhook(
-      usVirtualSource,
+    const parsed = parseWebhookPayload(
+      usLine,
       raw,
       "application/x-www-form-urlencoded; charset=utf-8",
       new Headers(),
@@ -132,9 +125,9 @@ describe("virtual-phone webhook adapter", () => {
     });
   });
 
-  test("defaults recipient to the line number and rejects missing body", () => {
-    const parsed = parseSourceWebhook(
-      virtualSource,
+  test("defaults recipient to the line number and rejects invalid payloads", () => {
+    const parsed = parseWebhookPayload(
+      cnLine,
       JSON.stringify({ from: "95588", text: "银行验证码 123456" }),
       "application/json",
       new Headers(),
@@ -144,13 +137,19 @@ describe("virtual-phone webhook adapter", () => {
     expect(parsed.message.fromRaw).toBe("95588");
 
     expect(() =>
-      parseSourceWebhook(
-        virtualSource,
+      parseWebhookPayload(
+        cnLine,
         JSON.stringify({ from: "95588" }),
         "application/json",
         new Headers(),
       ),
     ).toThrow("message body is missing");
+    expect(() =>
+      parseWebhookPayload(usLine, "{bad json", "application/json", new Headers()),
+    ).toThrow("valid JSON");
+    expect(() =>
+      parseWebhookPayload(usLine, JSON.stringify([1, 2]), "application/json", new Headers()),
+    ).toThrow("JSON object");
   });
 });
 
