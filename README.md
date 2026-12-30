@@ -1,6 +1,8 @@
 # phi
 
-phi ingests phone messages from a physical iPhone and virtual phone numbers into a local SQLite database with full-text search, exposes them through a REST API, and provides a CLI for daemon lifecycle and direct queries. One declarative `phi.toml` defines the service and phone lines.
+- proxy
+- phone/email
+- api
 
 ## Installation
 
