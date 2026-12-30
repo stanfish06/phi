@@ -5,7 +5,7 @@ description: Configure device-agnostic phone/SMS line sources for phi using the 
 
 # Phone message sources
 
-Messages belong to a phone number, not a device. `apps/mail` implements one device-agnostic `webhook` source type: any gateway that terminates the number posts JSON or form-encoded messages to `POST /api/hooks/sms/<source>`. Research, provider coverage and the multi-country model are in `docs/mail-phone-messages.md` (Recommendation, Multi-country model, Provider matrix); cheap number routes and payment methods are in `docs/phone.md`. Config conventions are in `.agents/skills/phi-config/SKILL.md`.
+Messages belong to a phone number, not a device. `apps/mail` implements one `webhook` source type: any gateway posting JSON or form data to `POST /api/hooks/sms/<source>`. Provider research is in `docs/mail-phone-messages.md`, number routes in `docs/phone.md`, config conventions in `.agents/skills/phi-config/SKILL.md`.
 
 ## Line configuration
 
@@ -40,15 +40,11 @@ Required: `country` (ISO 3166-1 alpha-2), `phone_number` (E.164), `token_env` or
 
 ## Gateways
 
-- Android: SMS Gateway for Android, Textbee, SmsForwarder posting JSON (`sender`, `message`, `recipient`, `messageId`, `receivedAt`).
-- iPhone: Fwrd or a Shortcuts automation posting JSON (`content`/`text`, optional `sender`, `date`; token in query URL).
-- Serial modem: AT Gateway or Gammu `RunOnReceive` posting JSON/form.
-- Virtual number / CPaaS: provider inbound webhook posting JSON/form (Twilio-style `MessageSid`, `From`, `To`, `Body`, `DateSent` is accepted directly).
-- Remote gateways need HTTPS; expose only `/api/hooks/sms/<source>` through a reverse proxy or tunnel and keep the REST API loopback-only unless API auth is configured.
+- Android: SMS Gateway for Android, Textbee, SmsForwarder; iPhone: Fwrd or Shortcuts; serial modem: AT Gateway/Gammu; virtual number/CPaaS: provider inbound webhook (Twilio fields accepted directly).
+- Remote gateways need HTTPS; expose only `/api/hooks/sms/<source>` through a reverse proxy or tunnel and keep the REST API loopback unless API auth is configured.
 
 ## Multi-country rules
 
-- `country` belongs to the line; messages reference `line_id` and join `lines` for country and phone. Multiple lines per country and multiple countries per host use separate `[mail.sources.*]` tables.
-- Never infer line country from the number prefix; use the configured line country for national-format parsing and keep raw sender strings in `from_raw`.
-- Future provider-specific adapters (SMS Gateway for Android HMAC, Textbee HMAC, Twilio signature, history backfill) add new `type` values in `packages/shared/src/config.ts` and parsers in `apps/mail/src/adapters.ts` while keeping the line and message schema fixed.
-- Provider coverage, two-way SMS support per country, Chinese enterprise A2P reply APIs and regional providers are in `docs/mail-phone-messages.md` (Provider matrix). Mainland China personal numbers use a local SIM in an iPhone/Android/modem gateway; Chinese cloud SMS APIs deliver replies to approved business messages, not personal inboxes.
+- `country` belongs to the line; messages reference `line_id` and join `lines`. Use the configured line country for national-format parsing, never the number prefix; keep raw sender strings in `from_raw`.
+- Future provider-specific adapters (HMAC/signature verification, backfill) add `type` values in `packages/shared/src/config.ts` and parsers in `apps/mail/src/adapters.ts` while keeping line and message schema fixed.
+- Mainland China personal numbers use a local SIM in a phone/modem gateway; cloud SMS APIs deliver replies only to approved business messages.

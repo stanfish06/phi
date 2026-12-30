@@ -2,7 +2,7 @@
 
 Owns phone message webhook ingress, payload adapters, the REST API, Maildir email indexing/query/operations and every write to the SQLite message database.
 
-Read `docs/architecture.md` (Storage, Flows, Security and permissions), records D3, D6, D7 and D9 in `docs/design.md`, and `docs/mail-email.md` (Workflow, IMAP sync, Query language, Storage) before email work. Read `docs/mail-phone-messages.md` (Recommendation, Multi-country model) before phone-message work. Read `docs/phone.md` (Country options) for cheap per-country number routes. Read `.agents/skills/phi-mail/SKILL.md` for phone/query conventions, `.agents/skills/phi-email/SKILL.md` for email commands and `.agents/skills/phi-phone-messages/SKILL.md` for phone source configuration.
+Read `docs/architecture.md` (Storage), records D3, D6, D7 and D9 in `docs/design.md`, and `docs/mail-email.md` (IMAP sync, Storage) before email work. Read `.agents/skills/phi-mail/SKILL.md` for phone/query conventions, `.agents/skills/phi-email/SKILL.md` for email/IMAP commands and `.agents/skills/phi-phone-messages/SKILL.md` for phone source configuration.
 
 ## Layout
 
@@ -16,9 +16,7 @@ Read `docs/architecture.md` (Storage, Flows, Security and permissions), records 
 
 ## Rules
 
-- Only this module's library code writes `phi.db`; `apps/cli` calls `@phi/mail` operations for email commands and opens read-only for `phi messages` (D3).
-- Every message has a stable dedupe key of line id plus provider message id; duplicate inserts return the existing row with `deduped: true`.
-- Webhook tokens are verified before payload parsing; request bodies are capped at 1 MiB; logs never include message bodies.
-- REST request and response shapes come from `packages/shared`; SQLite row mapping stays here.
-- The API binds `127.0.0.1` by default; a non-loopback listen requires API auth token config.
-- The built-in source type is device-agnostic `webhook`; provider-specific adapters change `packages/shared/src/config.ts`, add a parser in `src/adapters.ts`, and update `.agents/skills/phi-phone-messages/SKILL.md`.
+- Only this module's library code writes `phi.db`; `apps/cli` calls `@phi/mail` operations for email and opens read-only for `phi messages` (D3).
+- Messages have a stable dedupe key of line id plus provider message id; duplicates return `deduped: true`. Webhook tokens are verified before parsing, bodies are capped at 1 MiB, and logs omit message bodies.
+- REST shapes come from `packages/shared`; SQLite row mapping stays here. The API binds `127.0.0.1` by default; non-loopback requires API auth token config.
+- The source type is device-agnostic `webhook`; provider-specific adapters change `packages/shared/src/config.ts`, add a parser in `src/adapters.ts`, and update `.agents/skills/phi-phone-messages/SKILL.md`.

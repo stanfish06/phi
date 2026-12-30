@@ -5,11 +5,11 @@ description: Configure and query phi phone message ingestion: generic webhook li
 
 # Phone messages and mail database
 
-`apps/mail` ingests phone messages from webhook sources, indexes them in SQLite with FTS5, and serves a REST API over the same database. Config sections and secret conventions are in `.agents/skills/phi-config/SKILL.md`. Phone source payload formats are in `.agents/skills/phi-phone-messages/SKILL.md`. Email indexing and `phi email` commands are covered in `.agents/skills/phi-email/SKILL.md`.
+`apps/mail` ingests phone messages from webhook sources, indexes them in SQLite with FTS5, and serves a REST API. Config/secrets: `.agents/skills/phi-config/SKILL.md`. Phone provider setup: `.agents/skills/phi-phone-messages/SKILL.md`. Email/IMAP: `.agents/skills/phi-email/SKILL.md`.
 
 ## Sources
 
-Sources are configured as `[mail.sources.<name>]`; each table is one phone number fed by a webhook gateway. The built-in `type` is `webhook` (optional in config) and accepts JSON or `application/x-www-form-urlencoded` from any gateway: Android SMS apps, iPhone Shortcuts/Fwrd, serial modems, virtual number providers, CPaaS callbacks.
+Sources are `[mail.sources.<name>]` tables: one phone number per entry, fed by any gateway posting JSON or form data. `type` is optional `webhook`.
 
 Field names are case-insensitive aliases:
 
@@ -21,22 +21,18 @@ Field names are case-insensitive aliases:
 | Id | `Idempotency-Key` header, then `id`, `messageId`, `message_id`, `MessageSid`, `SmsSid`, `smsId`, `sid`; missing falls back to SHA-256 of raw body |
 | Timestamp | `receivedAt`, `received_at`, `timestamp`, `date`, `DateSent`, `sentTime`, `time` (missing defaults to now) |
 
-Rules:
-
-- Each source needs its own token via `token_env` or `token_file`; the webhook accepts `Authorization: Bearer`, `X-Phi-Token`, or `?token=`.
-- Parsed sender numbers are normalized to E.164 with the line `country` as default region through libphonenumber-js; non-number senders (short codes, names) store in `from_raw` with `from_e164` null.
-- Dedupe key is `(line_id, provider_message_id)`. A webhook retry returns the existing id with `deduped: true`.
+Rules: each source needs `token_env`/`token_file`; webhook auth accepts `Authorization: Bearer`, `X-Phi-Token`, or `?token=`. Sender numbers normalize to E.164 using the line `country`; non-numbers stay in `from_raw` with `from_e164` null. Dedupe key is `(line_id, provider_message_id)`; retries return `deduped: true`.
 
 ## REST API
 
-The server listens on `127.0.0.1:8787` by default (`[services.mail] listen`). Payload types live in `packages/shared/src/mail-api.ts`.
+Server listens on `127.0.0.1:8787` by default; payload types in `packages/shared/src/mail-api.ts`.
 
 - `POST /api/hooks/sms/<source>?token=...`: parse, normalize and insert one inbound message; returns 201 `{ok, id, deduped:false}` for a new row, 200 with `deduped:true` for a duplicate, 400 for bad payload, 401 for bad token, 404 for unknown source, 413 for bodies over 1 MiB.
-- `GET /health`: `{status:"ok", database:"ok", sources:<count>}`. Requires API auth when configured.
-- `GET /messages`: query params `q`, `source`, `country`, `from`, `since`, `until`, `limit` (default 50, max 500), `offset`; returns `{items, limit, offset, hasMore}`. Requires API auth when configured.
-- `GET /messages/:id`: one message record. Requires API auth when configured.
+- `GET /health`: `{status:"ok", database:"ok", sources:<count>}`.
+- `GET /messages`: params `q`, `source`, `country`, `from`, `since`, `until`, `limit` (default 50, max 500), `offset`; returns `{items, limit, offset, hasMore}`.
+- `GET /messages/:id`: one message record. All REST routes require API auth when configured.
 
-`services.mail.auth_token_env`/`auth_token_file` requires a bearer/custom/query token on `/health`, `/messages` and `/messages/:id`. Non-loopback listen without it fails config validation.
+`services.mail.auth_token_env`/`auth_token_file` protects `/health`, `/messages` and `/messages/:id`. Non-loopback listen requires it.
 
 ## Database
 
@@ -47,7 +43,7 @@ SQLite at `${XDG_DATA_HOME:-~/.local/share}/phi/phi.db` in WAL mode, 5 second bu
 - `messages_fts`: external-content FTS5 table (`body`, `from_e164`, `to_e164`) with trigram tokenizer and sync triggers. MATCH terms of three or more characters index substrings such as CJK words; shorter terms fall back to `LIKE`.
 - Email tables (`email_*`) share the database; see `.agents/skills/phi-email/SKILL.md`.
 
-Only `apps/mail` library code writes the database. `phi messages` opens it read-only; `phi email` commands call `@phi/mail` operations. There is no raw SQL subcommand: `phi config` prints the database path for `sqlite3`.
+Only `apps/mail` library code writes `phi.db`; `phi messages` opens it read-only, `phi email` calls `@phi/mail` operations. No raw SQL subcommand: `phi config` prints the database path for `sqlite3`.
 
 ## Querying phone messages
 
@@ -60,8 +56,4 @@ bun run phi -- messages 验证码 --format csv
 
 Flags: `-s/--source NAME`, `--country CC`, `--from NUMBER`, `--since TIME`, `--until TIME`, `-n/--limit N` (default 50, max 500), `--offset N`, `-o/--format table|json|csv`. Positional words join into one full-text query (`q`). JSON output is the REST `{items, limit, offset, hasMore}` shape with full message records.
 
-Raw SQL for ad-hoc joins or debugging goes through SQLite directly:
-
-```bash
-sqlite3 ~/.local/share/phi/phi.db "SELECT l.id, l.country, count(*) FROM messages m JOIN lines l ON l.id = m.line_id GROUP BY l.id"
-```
+Ad-hoc SQL: use `sqlite3` with the database path from `phi config`.
