@@ -21,8 +21,8 @@ export interface MessageListQuery {
   source?: string;
   country?: string;
   from?: string;
-  since?: string;
-  until?: string;
+  since?: string | number;
+  until?: string | number;
   limit?: number;
   offset?: number;
 }
