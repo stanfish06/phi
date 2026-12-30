@@ -236,6 +236,24 @@ export function isPersonalMessage(parsed: ParsedEmail, settings: EmailSettings):
   return parsed.addresses.some((address) => matchers.some((match) => match(address.email)));
 }
 
+function extractEmbeddedText(parsed: ParsedEmail): string {
+  const chunks: string[] = [];
+  for (const attachment of parsed.attachments) {
+    if (attachment.mimeType.toLowerCase() !== "application/pdf") continue;
+    try {
+      const proc = Bun.spawnSync(["pdftotext", "-", "-"], {
+        stdin: attachment.content,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      if (proc.exitCode === 0) chunks.push(proc.stdout.toString("utf8").trim());
+    } catch {
+      // pdftotext is optional
+    }
+  }
+  return chunks.filter(Boolean).join("\n");
+}
+
 function getThreadId(parsed: ParsedEmail, map: Map<string, string>): string | null {
   const keys = [
     ...(parsed.threadKey ? [parsed.threadKey] : []),
@@ -588,6 +606,7 @@ export async function addEmailFile(
   }
   const raw = readFileSync(absolute);
   const parsed = await parseRawEmail(raw);
+  if (settings.enableExtractors) parsed.embed = extractEmbeddedText(parsed);
   const upserted = upsertEmail(db, parsed, file, settings, threadMap);
   rebuildContacts(db, settings);
   return upserted;

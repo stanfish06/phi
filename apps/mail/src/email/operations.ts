@@ -208,13 +208,17 @@ export function verifyEmailBuffer(raw: Buffer, options: VerifyOptions = {}): Ver
     const payload = encryptedPart
       ? encryptedPart.replace(/^[\s\S]*?\r?\n\r?\n/, "").trim()
       : bodyText;
-    const proc = Bun.spawnSync(["gpg", ...gpgArgs, "--decrypt"], {
-      stdin: Buffer.from(payload),
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    const out = Buffer.concat([proc.stdout, proc.stderr]).toString("utf8").trim();
-    return { ok: proc.exitCode === 0, output: out };
+    try {
+      const proc = Bun.spawnSync(["gpg", ...gpgArgs, "--decrypt"], {
+        stdin: Buffer.from(payload),
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      const out = Buffer.concat([proc.stdout, proc.stderr]).toString("utf8").trim();
+      return { ok: proc.exitCode === 0, output: out };
+    } catch {
+      return { ok: false, output: "gpg is not installed or not on PATH" };
+    }
   }
 
   if (!contentType.toLowerCase().includes("multipart/signed")) {
@@ -238,12 +242,16 @@ export function verifyEmailBuffer(raw: Buffer, options: VerifyOptions = {}): Ver
   const sigPath = path.join(dir, "signature.asc");
   writeFileSync(dataPath, signedContent);
   writeFileSync(sigPath, signatureContent);
-  const proc = Bun.spawnSync(["gpg", ...gpgArgs, "--verify", sigPath, dataPath], {
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const out = Buffer.concat([proc.stdout, proc.stderr]).toString("utf8").trim();
-  return { ok: proc.exitCode === 0, output: out };
+  try {
+    const proc = Bun.spawnSync(["gpg", ...gpgArgs, "--verify", sigPath, dataPath], {
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const out = Buffer.concat([proc.stdout, proc.stderr]).toString("utf8").trim();
+    return { ok: proc.exitCode === 0, output: out };
+  } catch {
+    return { ok: false, output: "gpg is not installed or not on PATH" };
+  }
 }
 
 function mkdirTempDir(): string {
