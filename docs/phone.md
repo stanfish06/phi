@@ -7,7 +7,7 @@ Cheap ways to obtain phone numbers for service registrations by country, and how
 | Route | Providers | Typical cost | Reuse | Automation | Registration fit |
 | --- | --- | --- | --- | --- | --- |
 | Activation marketplace | 5SIM, Grizzly SMS, SMS-Man, OnlineSIM, SMSPool, Tiger SMS | $0.01-$0.60 per social/AI code; $0.50-$4 for Telegram/WhatsApp/Google; rentals 1 hour to 30 days | One number per activation, recycled afterwards | HTTP API (5SIM, Grizzly, OnlineSIM, SMS-Man, SMSPool) | Social, chat, AI, marketplace signups; numbers accepted where provider number range is accepted |
-| Consumer VoIP number | Google Voice (US, free), TextNow (US/CA, free ad-supported or paid), Burner, TextFree, Hushed (US/CA), JMP.chat ($4.99/month US/CA over XMPP) | $0-$5/month | Long-term | Varies; JMP uses XMPP, others mostly apps | Daily-driver US/CA numbers; some services reject VoIP ranges |
+| Consumer VoIP number | Google Voice (US, free), TextNow (US/CA, free ad-supported or paid), Burner, Hushed (US/CA/UK), JMP.chat ($4.99/month US/CA over XMPP) | $0-$10/month | Long-term | Varies; JMP uses XMPP, others mostly apps | Daily-driver US/CA numbers; some services reject VoIP ranges |
 | Business virtual number | Sonetel (Basic free + per-number, 170 countries), Zadarma (numbers from $4/month, 110 countries, SMS on mobile numbers), Localphone, OpenPhone | $1-$10/month per number plus usage | Long-term | Web dashboards, SIP, some APIs | Local presence in many countries; SMS reception depends on the number type |
 | CPaaS number | Twilio, Telnyx, Plivo, Vonage, Infobip, Sinch | Monthly number fee + inbound SMS per message (Twilio US inbound $0.0083/message; Telnyx SMS from $0.004/part) | Long-term | Webhook APIs | Programmable inbound SMS with webhooks; country and two-way support varies |
 | Local prepaid SIM or eSIM | Local carriers per country; see Country options | $1-$20/month, some tourist prepaids $5-$30 for 7-30 days | Long-term while topped up | Forward from phone or modem gateway | Highest acceptance for banks, local apps and government services |
@@ -22,7 +22,7 @@ Approximate costs and common providers by country. For each region: activation m
 | --- | --- | --- | --- | --- |
 | United States | 5SIM, Grizzly, SMS-Man, SMSPool, OnlineSIM | Google Voice (free), TextNow, JMP.chat ($4.99/mo), Twilio, Telnyx, Plivo | Tello, US Mobile, Mint Mobile, Lyca Mobile, prepaid eSIM/physical $5-$15/mo | US numbers accepted by most services; banks and some signup flows reject VoIP ranges; CPaaS inbound works through webhooks |
 | Canada | 5SIM, Grizzly, SMS-Man | TextNow, JMP.chat | Lucky Mobile, Public Mobile, Chatr, prepaid eSIM | Same +1 format as US; some US-only services reject CA numbers; Twilio two-way supported |
-| United Kingdom | Grizzly, SMS-Man, OnlineSIM, SMS-Activate | Twilio, Sonetel, Zadarma | Giffgaff (plans from £6/mo), Lebara, Lyca Mobile | Cheap long-term local SIM; +44 accepted by most services; Twilio two-way supported |
+| United Kingdom | Grizzly, SMS-Man, OnlineSIM | Twilio, Sonetel, Zadarma | Giffgaff (plans from £6/mo), Lebara, Lyca Mobile | Cheap long-term local SIM; +44 accepted by most services; Twilio two-way supported |
 | Germany / France / Spain / Netherlands / Poland | 5SIM, Grizzly, SMS-Man, OnlineSIM | Twilio, Infobip, Sinch, Zadarma, Sonetel | Lebara, Lyca Mobile, Digi, Vodafone, O2, Free Mobile | Local SIM best for EU banking; activation prices lower in France/Poland than Germany; Twilio two-way supported in DE/FR/ES/NL |
 | Mainland China | No +86 stock in 5SIM's public list; physical SIM route | Hong Kong/Taiwan numbers for some international services | China Mobile, China Unicom, China Telecom physical SIM, real-name registration; low monthly retention plans | +86 required for WeChat Pay, Alipay, banking and most Chinese apps; foreign CPaaS two-way SMS unsupported in China |
 | Hong Kong | 5SIM, Grizzly, SMS-Man | Twilio (two-way supported), Sonetel, Zadarma | CMHK, 3, csl, SmarTone prepaid SIMs at convenience stores (~HK$30-100) | HK numbers (+852) widely accepted by global services and many mainland apps; Twilio two-way supported |
@@ -37,6 +37,37 @@ Approximate costs and common providers by country. For each region: activation m
 | Australia | 5SIM, Grizzly, SMS-Man | Twilio, Sonetel, Zadarma | Amaysim, Boost, Optus, Telstra prepaid (from ~AUD 10-30/mo) | Activation prices are high on 5SIM (Telegram $3.22, WhatsApp $4.62); local prepaid SIM is cheaper long-term |
 
 Cheapest activation corners on 5SIM's public price API for Google: Philippines ($0.07), Kenya ($0.09), Latvia ($0.09), Romania ($0.10), Indonesia ($0.10), Canada ($0.11), Bangladesh ($0.13), Argentina ($0.13), Poland ($0.14), Colombia ($0.16). For Telegram: Colombia ($0.10), Indonesia ($0.25), Croatia/Serbia ($0.30), Ghana ($0.32). Stock changes continuously.
+
+## Payment methods
+
+Payment methods for every paid service listed in this document. Regional availability means the method list shown at checkout depends on the account billing country.
+
+| Service | Accepted payment methods | Cards and bank accounts by region | Crypto |
+| --- | --- | --- | --- |
+| 5SIM | Visa/Mastercard cards, crypto, digital payment systems, bank transfer | Method list depends on account region; cards and local methods vary by country | Yes (multiple coins; count varies by account) |
+| Grizzly SMS | Bank cards, e-wallets, crypto, Alipay, local payment methods; minimum $3 ($2.5 with Alipay) | Region-dependent card/wallet options; Alipay for China; crypto global | Yes |
+| SMS-Man | Bank cards, Coinbase, Cryptomus, Payeer, AdvCash; minimum $1 | Cards international; Coinbase/Cryptomus crypto global; Payeer/AdvCash region-dependent | Yes |
+| OnlineSIM | Bank cards, crypto, mobile phone balance | Method list depends on region; mobile balance where carrier billing is available | Yes |
+| SMSPool | Cards, cryptocurrency, Perfect Money | International cards; crypto and Perfect Money global | Yes |
+| Tiger SMS | VISA, Mastercard, Russian bank cards, SBP, crypto, Alipay, WeChat Pay, PayPal, Trybit, Solkett, FreeKassa, Payop | Russian cards/SBP and Chinese wallets plus international PayPal/cards; crypto global | Yes |
+| TextNow | Credit card on the web account; App Store or Google Play for in-app purchases | US/Canada service, USD/CAD card billing | No crypto listed |
+| Burner | Credit card on web app; App Store or Google Play in-app billing | US/Canada numbers, USD web card billing | No crypto listed |
+| Hushed | App Store/Google Play; direct credit card via app.hushed.com and Bitcoin, both location-dependent | US/Canada/UK numbers; card/BTC availability depends on location | Yes (Bitcoin, certain locations) |
+| JMP.chat | Credit/debit cards via Braintree; Bitcoin via Electrum/Electron Cash | US/Canada numbers; plans billed in USD $4.99 or CAD $6.59 per month | Yes (Bitcoin) |
+| Sonetel | Card, Google Pay, PayPal, bank transfer (USD/EUR), Bankgiro (Sweden) | Method list depends on account country; country sets currency and VAT and is locked after first payment | No crypto listed |
+| Zadarma | Visa, Mastercard, Maestro, PayPal, Apple Pay, Google Pay, bank transfer | International cards/PayPal/wallets; account currencies include USD, EUR, GBP, PLN, UAH | No crypto listed |
+| Localphone | Visa, Mastercard, Maestro, PayPal | UK company; account currencies GBP, USD, EUR | No crypto listed |
+| OpenPhone / Quo | Credit/debit card in Plan & billing; iOS App Store billing for in-app purchases | US/Canada business service; card billing in USD/CAD | No crypto listed |
+| Twilio | Credit/debit cards; invoicing for approved accounts | Billing country determines billing entity, currency and tax and is locked after setup; contact support to change | No crypto listed |
+| Telnyx | Credit card, PayPal, Bitcoin (BTC on Bitcoin network, minimum $100), ACH Direct Debit (US bank accounts, USD); minimum payment $10; auto-recharge | Cards/PayPal international; ACH US bank accounts only; Bitcoin global | Yes (BTC only, minimum $100) |
+| Plivo | Visa, Mastercard, American Express, Discover; ACH Direct Debit (US only); USD bank transfer; PayPal not supported; 3% card fee; minimum $25 | ACH US only, 5 business day settlement; India-issued cards rejected on US data-region accounts (use India region or USD bank transfer); data region locked on signup | No crypto listed |
+| Vonage | PayPal, Visa, Mastercard, bank transfer via Braintree | Cards/PayPal international, billing address must match the card/PayPal account; bank transfer via dashboard; USD prepaid supports PayPal/Braintree | No crypto listed |
+| Sinch | Mastercard, Visa, PayPal; AMEX for US accounts previously upgraded with AMEX (region-dependent) | US/Canada cards pay in USD/CAD only; PayPal supports AUD, BRL, CAD, CHF, CZK, DKK, EUR, GBP, HKD, HUF, ILS, INR, JPY, MXN, MYR, NOK, NZD, PHP, PLN, RUB, SEK, SGD, THB, TWD, USD | No crypto listed |
+| Infobip | Contract funding via sales/support; funding terms set in account agreement | Method list not published for self-serve | No crypto listed |
+
+Google Voice is free for US numbers; TextNow has an ad-supported free tier; Burner has a free trial before paid plans.
+
+Local prepaid SIM/eSIM payment is handled in country: carrier app/store, local debit/credit cards, cash top-up at convenience stores or agents, and local wallets. China Mobile, China Unicom and China Telecom accept Alipay, WeChat Pay and UnionPay. US/Canada carriers commonly require a US/Canada billing address for online eSIM purchase. UK/EU carriers accept cards, Apple Pay and Google Pay. India accepts UPI, cards and netbanking. Southeast Asia, Africa and LATAM carriers accept local wallets, cash agents and mobile money. Carrier sites list cards, cash, wallets and mobile money, not crypto.
 
 ## Service fit
 
@@ -80,7 +111,7 @@ Cheapest activation corners on 5SIM's public price API for Google: Philippines (
 | Argentina | 0.13 | 0.59 | 0.25 | 0.07 | 0.05 | 0.02 |
 | Colombia | 0.16 | 0.10 | 0.60 | 0.08 | 0.13 | 0.08 |
 
-5SIM's public guest country list does not include China, the UK, Japan, South Korea, Singapore, Switzerland, Turkey, Russia or the UAE; Grizzly, SMS-Man, OnlineSIM, SMSPool and SMS-Activate list additional countries.
+5SIM's public guest country list does not include China, the UK, Japan, South Korea, Singapore, Switzerland, Turkey, Russia or the UAE; Grizzly, SMS-Man, OnlineSIM and SMSPool list additional countries.
 
 ## Using with phi
 
@@ -119,3 +150,4 @@ bun run phi -- db query "SELECT l.country, l.phone_e164, count(*) AS n FROM mess
 - Reusable numbers: Google Voice https://voice.google.com/, TextNow https://www.textnow.com/, JMP.chat https://jmp.chat/, Sonetel https://www.sonetel.com/pricing, Zadarma https://www.zadarma.com/en/, Localphone https://www.localphone.com/, Burner https://www.burnerapp.com/
 - CPaaS: Twilio SMS pricing https://www.twilio.com/en-us/sms/pricing/us, Telnyx messaging pricing https://telnyx.com/pricing/messaging, Plivo https://www.plivo.com/pricing/, Infobip https://www.infobip.com/coverage, Sinch https://developers.sinch.com/docs/sms/
 - Local prepaid examples: Giffgaff https://www.giffgaff.com/sim-only-plans, povo2.0 https://povo.jp/, IIJmio https://www.iijmio.jp/, Airtel https://www.airtel.in/prepaid, Jio https://www.jio.com/
+- Payment sources: 5SIM payment/FAQ https://5sim.net/faq, Grizzly FAQ https://grizzlysms.com/faq, SMS-Man help https://sms-man.com/help, OnlineSIM balance article https://onlinesim.io/instructions/money-isnt-showing-up-in-my-balance, SMSPool FAQ https://www.smspool.net/faq, Tiger SMS payments https://tiger-sms.com/payments, TextNow payments article https://help.textnow.com/hc/en-us/articles/360042980433-Managing-Payments-and-Adding-Funds, Burner payment article https://support.burnerapp.com/article/308-updating-payment-menthods, Hushed payment article https://support.hushed.com/hc/en-us/articles/4408711376653, JMP pay source https://git.sr.ht/~singpolyma/jmp-pay, Sonetel billing https://sonetel.com/en/help/help-topics/billing/how-can-i-pay/, Zadarma top-up https://www.zadarma.com/en/support/faq/zadarma/how-to-top-up-account/, Localphone help https://www.localphone.com/help, Quo billing https://support.quo.com/core-concepts/administration/billing/managing-your-subscription, Twilio billing https://www.twilio.com/docs/usage/billing, Telnyx billing guide https://support.telnyx.com/en/articles/4280500-billing-setup-billing-groups, Plivo payments https://www.plivo.com/docs/faq/billing-and-invoices/payments/, Vonage payments https://developer.vonage.com/en/account/guides/payments, Sinch payment options https://support.sinch.com/hc/en-us/articles/54887212557203-What-payment-options-are-available
