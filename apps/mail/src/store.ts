@@ -272,7 +272,6 @@ function executeList(db: Database, query: MessageListQuery, ftsTerm?: string): M
   const filters = buildFilters(query);
   const where = [...filters.where];
   const params = [...filters.params];
-  let from = "FROM messages m JOIN lines l ON l.id = m.line_id";
   if (ftsTerm !== undefined) {
     where.unshift("m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)");
     params.unshift(ftsTerm);
