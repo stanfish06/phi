@@ -9,6 +9,7 @@ Each record states the context, the decision, the alternatives considered and th
 | D3 | SQLite with FTS5 as the message store with direct CLI access | Postgres reached only through the REST API |
 | D4 | Proxy engines stay external binaries behind adapters | Implementing proxy protocols in-process |
 | D5 | Local-first declarative deployment with remote requirements documented | Container orchestration and cloud IaC from day one |
+| D6 | Phone messages arrive through token-authenticated per-line webhooks | Per-provider polling daemons and built-in GSM hardware control |
 
 ## D1. Use TypeScript on Bun across the monorepo
 
@@ -40,7 +41,7 @@ Consequences: One place records pids, logs and status. The CLI must handle stale
 
 Context: phi is local-first for a single user with a personal message volume. The CLI must query the message database directly, and the mail service must expose a REST API over the same data.
 
-Decision: Use a single SQLite database in WAL mode with a normal messages table and a contentless FTS5 table for search. `apps/mail` is the only writer and owns schema migrations. `phi db query` opens the database read-only and runs SELECT queries, printing a table, JSON or CSV.
+Decision: Use a single SQLite database in WAL mode with a normal messages table and an external-content FTS5 table using the trigram tokenizer for substring and CJK search. `apps/mail` is the only writer and owns schema migrations. `phi db query` opens the database read-only and runs SELECT queries, printing a table, JSON or CSV.
 
 Alternatives:
 
@@ -74,3 +75,16 @@ Alternatives:
 - Imperative shell scripts without a config file: no single source for status and lifecycle commands.
 
 Consequences: Local setup needs only Bun and the chosen engine binaries. `deploy/` holds idempotent local setup scripts and config templates. Remote work reuses the same `phi.toml` and commands behind systemd units; the config schema stays open to change until remote setup is implemented.
+
+## D6. Phone messages arrive through token-authenticated per-line webhooks
+
+Context: A physical iPhone has no local SMS API; iOS forwarding apps and Shortcuts automations post received messages to an HTTP endpoint. Virtual phone providers and number services also deliver inbound messages over webhooks. The first implementation needs both without building carrier integrations into phi.
+
+Decision: Each phone line is a configured webhook source with a `type` (`iphone` or `virtual-phone`), `country`, E.164 `phone_number`, and a token from `*_env` or `*_file`. `apps/mail` exposes `POST /api/hooks/sms/<source>`, verifies the source token from `Authorization: Bearer`, `X-Phi-Token` or `?token=`, normalizes the payload, and inserts a deduplicated message row referencing the line. `iphone` parses iOS Shortcuts/Fwrd JSON (`content`/`text`, optional `sender`, optional `Idempotency-Key`); `virtual-phone` parses common JSON and form-encoded fields.
+
+Alternatives:
+
+- Per-provider polling daemons: require provider credentials and API-specific history models before the local webhook path works, and iPhone has no polling API.
+- Built-in GSM hardware control: requires serial modem ownership and AT-command drivers, while an iPhone or virtual provider already terminates the carrier link.
+
+Consequences: Every phone line needs an inbound HTTP path; local usage targets loopback, and remote gateways need a TLS reverse proxy or tunnel. Adding providers means adding a payload adapter while the line and message schema stays fixed. Token auth is per source; provider-specific HMAC verification is added when an adapter needs it.

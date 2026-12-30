@@ -42,55 +42,55 @@ These China APIs deliver replies to business SMS sent under an approved signatur
 
 ## Recommendation
 
-Ship phone messages as webhook source adapters in `apps/mail` with a line-centric, multi-country model. Gateway-first order:
+Ship phone messages as webhook source adapters in `apps/mail` with a line-centric, multi-country model. The first implementation supports two source types:
 
-1. **Primary adapter: Android gateway webhooks.** Support SMS Gateway for Android and Textbee as dedicated adapters, plus a generic `sms-webhook` adapter for SmsForwarder and custom forwarders. This works with a local SIM in any country, including mainland China, gives existing message history via inbox/backfill calls, and needs no number rental or A2P registration.
-2. **Secondary adapter: serial modem gateway.** Accept AT Gateway (same SMSGate API and webhook format) or Gammu `RunOnReceive` through the generic webhook adapter when no Android device is available.
-3. **Later: CPaaS adapters.** Add provider-specific adapters (Twilio first for countries where its two-way SMS is supported) for numbers that must exist without hardware. Do not use CPaaS for mainland China personal numbers.
-4. **Out of scope for v1:** MMS attachments, RCS, iMessage. Store the raw payload so these can be indexed later without losing data.
+1. `iphone`: JSON posted by Fwrd, an iOS Shortcuts automation or another iPhone forwarder. Accepted fields: `content`/`text`/`message`/`body`, optional `sender`/`from`, optional `date`/`timestamp`/`receivedAt`; message id from `Idempotency-Key` or payload id, else SHA-256 of the raw body.
+2. `virtual-phone`: JSON or `application/x-www-form-urlencoded` posted by a virtual number provider or forwarder. Accepted fields: `from`/`sender`/`phoneNumber`/`msisdn`, `to`/`recipient`, `body`/`text`/`message`/`content`/`textMessage`, `id`/`messageId`/`MessageSid`/`SmsSid`/`smsId`, timestamp fields. Missing `to` defaults to the line number.
 
-Implementation shape:
+Additional adapters (SMS Gateway for Android, Textbee, serial modem AT Gateway/Gammu, CPaaS inbound webhooks) attach as new source types and parsers in `apps/mail/src/adapters.ts` while sharing the line and message schema. MMS attachments, RCS and iMessage are later schema additions; the raw webhook payload is stored in `messages.raw_payload` now.
 
-- One webhook ingress route per source, `POST /api/hooks/sms/<source>` (planned), checks the adapter-specific signature or token against the raw request body before parsing JSON/form data.
-- SMSGate verifies `X-Signature = hex(HMAC_SHA256(key, raw_body + X-Timestamp))`; Textbee verifies `X-Textbee-Signature` v1 over `<t>.<raw_body>`; the generic webhook uses a bearer token plus optional HMAC. Reject timestamps outside a small freshness window and cap body size.
-- Normalize into the same message record as email, with `channel = "sms"` and stable dedupe key `(source, provider_message_id)`.
-- The REST API stays loopback by default. Remote phones push webhooks to the host through a TLS reverse proxy, Tailscale or Cloudflare Tunnel; see `docs/deploy-remote.md`.
-- Reply quickly with 2xx and process asynchronously/idempotently because gateways retry failed deliveries and can replay messages from their inbox.
+Implementation:
+
+- Route `POST /api/hooks/sms/<source>` resolves the enabled source from config, verifies the per-source token from `Authorization: Bearer`, `X-Phi-Token` or `?token=`, rejects bodies over 1 MiB, then parses and inserts.
+- Source tokens come from `token_env` or `token_file`; comparisons are timing-safe. Provider-specific HMAC verification is added per future adapter.
+- Normalized messages use `channel = "sms"` and dedupe key `(line_id, provider_message_id)`; repeated webhooks return the existing row with `deduped: true`.
+- The REST API stays loopback by default. Remote phone lines post to the webhook path through a TLS reverse proxy or tunnel; see `docs/deploy-remote.md`.
+- The response is written after the SQLite insert commits; payloads are rejected before storage on parse or auth failure.
 
 ## Multi-country model
 
-A line is one phone number in one country, fed by one source. One host can hold many lines across countries.
+A line is one phone number in one country, fed by one source. One host holds many lines across countries.
 
-- `lines` table: `id`, `source` (config name), `kind` (`smsgate`, `textbee`, `webhook`, `cpaas`, `modem`), `country` (ISO 3166-1 alpha-2), `phone_e164`, optional `device_id`, `sim_slot`, `carrier`, `enabled`. Multiple lines can share a device (multi-SIM) or a country.
-- `messages` table fields added for phone: `channel` (`email` or `sms`), `source_id`, `provider_message_id`, `line_id`, `direction`, `from_e164`, `to_e164`, `received_at` (UTC), `body`, `raw_payload`; unique dedupe index on `(source_id, provider_message_id)`.
-- Normalize numbers with `libphonenumber-js` to E.164 at ingestion. Parse national-format numbers against the line's `country` (equivalent to AT Gateway's `MODEM__DEFAULT_REGION`), store the original sender/recipient strings in `raw_payload`, and derive the message's country from its line, not from the sender's prefix (portability and international senders break prefix inference).
-- Keep `country` on the line rather than the message so a number port or roaming SIM does not reassign old messages. Sender country can be derived separately when needed.
+- `lines` table: `id` (source config name), `kind` (`iphone` or `virtual-phone`), `country` (ISO 3166-1 alpha-2), `phone_e164`, optional `device_id`, `sim_slot`, `carrier`, `enabled`, `updated_at`. Multiple lines can share a device or a country.
+- `messages` table: `id`, `channel` (`sms`), `line_id`, `provider_message_id`, `direction`, `from_e164`, `from_raw`, `to_e164`, `body`, `received_at` (epoch ms UTC), `raw_payload`, `created_at`; unique on `(line_id, provider_message_id)`.
+- `messages_fts` external-content FTS5 table over `body`, `from_e164`, `to_e164` using the trigram tokenizer; triggers keep it synchronized. Substring and CJK terms of three or more characters use the index; shorter terms fall back to `LIKE`.
+- Sender numbers are normalized with `libphonenumber-js` to E.164 at ingestion using the line's `country` as default region for national-format input. Non-number senders (short codes, alphanumeric IDs) store in `from_raw` with `from_e164` null. The message's country comes from its line, not the sender prefix.
 
-Source configuration in `phi.toml` follows `[mail.sources.<line-name>]` (planned schema):
+Source configuration in `phi.toml`:
 
 ```toml
-[mail.sources.phone-us]
-type = "sms-gateway-android"
+[mail.sources.iphone]
+type = "iphone"
 country = "US"
 phone_number = "+12025550123"
-signing_key_env = "PHI_SMSGATE_US_KEY"
-# device_id = "..." # set when one SMSGate account has several phones
+token_env = "PHI_IPHONE_TOKEN"
+# device_id = "my-iphone"
 
-[mail.sources.phone-cn]
-type = "textbee"
+[mail.sources.virtual-cn]
+type = "virtual-phone"
 country = "CN"
-phone_number = "+8613800000000"
-device_id = "..."
-webhook_secret_env = "PHI_TEXTBEE_CN_SECRET"
+phone_number = "+8613800138000"
+token_env = "PHI_VIRTUAL_TOKEN"
+# device_id = "provider-device-id"
 ```
 
 Multi-country deployment:
 
-- Local host: phone and phi on the same LAN; use SMSGate local server or point the Android app's webhook at the host.
-- Remote phone in another country: local SIM in an Android phone with Wi-Fi/data, pushing to a reachable HTTPS endpoint or through the gateway's cloud/private server mode. Use one source per line so webhook secrets and country stay separate.
-- Backfill existing phone messages on onboarding: SMSGate `GET /inbox` or `POST /inbox/refresh` (batch webhooks, up to 100 messages); Textbee account-level message history API. Dedupe makes replay safe.
-- Keep secrets per source in env variables or `0600` files. Do not log message bodies by default; phone messages frequently contain OTPs and personal data.
-- Store times in UTC; Android gateway payloads carry local timestamps with offset and some providers send epoch values.
+- Local host: the iPhone automation or virtual provider posts to `http://127.0.0.1:8787/api/hooks/sms/<source>?token=<token>`; Fwrd cannot set headers, so the URL carries the token.
+- Remote line in another country: expose only `/api/hooks/sms/<source>` through HTTPS (reverse proxy or tunnel) and keep one source per line so tokens and country stay separate.
+- The iOS shortcut payload has no separate recipient; `to_e164` is the configured line number. Virtual phone payloads may carry `to`, which is normalized against the line country.
+- Keep tokens per source in env variables or `0600` files. Structured logs include source, message id and dedupe status without message bodies.
+- Store times in UTC. Payload timestamps accept ISO 8601 strings, Unix seconds, Unix milliseconds and numeric strings.
 
 ## Provider matrix
 
@@ -99,7 +99,7 @@ Multi-country deployment:
 | Provider | Coverage and fit | Inbound mechanism | Notes |
 | --- | --- | --- | --- |
 | Twilio | Global numbers and per-country guidelines | Webhook, form-encoded; `MessageSid`, `From`, `To`, `Body` | Two-way SMS unsupported in China, Taiwan, India, South Korea, UAE, Saudi Arabia, Turkey, Russia, Indonesia, Vietnam, Nigeria (Twilio country pages); supported in US, Canada, UK, Germany, France, Hong Kong, Singapore, Japan, Brazil, Australia, Mexico, Thailand, Philippines, Malaysia, South Africa. US needs A2P registration. |
-| Telnyx | 130+ countries calling, carrier licenses in 30+ countries, 7M+ numbers | REST messaging webhooks | Check country and number-type support on the coverage page. |
+| Telnyx | 130+ countries calling, direct carrier presence in 30+ countries, 7M+ numbers | REST messaging webhooks | Check country and number-type support on the coverage page. |
 | Plivo | 226 countries delivery, 190+ countries coverage, 1,600+ carriers | Inbound SMS webhook | Coverage page lists outbound and inbound SMS per country. |
 | Vonage | Global SMS API | Inbound SMS webhook | Check country coverage before buying numbers. |
 | Sinch | Global SMS REST API | Inbound webhook | Global aggregator; country rules vary. |

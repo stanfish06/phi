@@ -1,24 +1,22 @@
 # apps/mail
 
-Owns message ingestion, source adapters, the REST API and every write to the SQLite message database.
+Owns phone message webhook ingress, payload adapters, the REST API and every write to the SQLite message database.
 
-Read `docs/architecture.md` (Storage, Flows, Contracts, Security and permissions) and records D1 and D3 in `docs/design.md`. Read `docs/mail-phone-messages.md` (Recommendation, Multi-country model, Provider matrix) before phone-message work. Read `.agents/skills/phi-mail/SKILL.md` for source and query conventions and `.agents/skills/phi-phone-messages/SKILL.md` for phone source configuration.
+Read `docs/architecture.md` (Storage, Flows, Contracts, Security and permissions) and records D3 and D6 in `docs/design.md`. Read `docs/mail-phone-messages.md` (Recommendation, Multi-country model) before phone-message work. Read `.agents/skills/phi-mail/SKILL.md` for source and query conventions and `.agents/skills/phi-phone-messages/SKILL.md` for phone source configuration.
 
 ## Layout
 
-Planned layout, created with the first package:
-
-- src/index.ts: daemon entrypoint, starts the API server and enabled source adapters.
-- src/api/: REST handlers for health, messages and search.
-- src/sources/: one adapter per source type (`imap`, `sms-webhook` first) that normalizes incoming messages.
-- src/store/: SQLite schema migrations, batched writes, FTS5 indexing and deduplication.
-- src/ingest/: scheduler, retry and cursor handling around source adapters.
+- src/index.ts: daemon entrypoint and `--config` handling.
+- src/server.ts: `Bun.serve` REST routes, webhook route and token checks.
+- src/adapters.ts: `iphone` and `virtual-phone` payload parsing, phone normalization and token helpers.
+- src/store.ts: SQLite schema migration, line upsert, deduplicated inserts, FTS5/external-content search and message reads.
+- src/types.ts: internal ingest types.
 
 ## Rules
 
-- Only this module writes `phi.db`; the REST API, CLI direct query and tests never bypass the store for writes (D3).
-- Every message has a stable dedupe key of source plus source message id; re-importing the same message inserts no row.
-- A source adapter failure is retried with backoff and does not block other sources.
-- REST request and response shapes come from the mail API contract in `packages/shared`; SQLite-specific row mapping stays here.
-- Credentials come from environment variables or `0600` files named in `phi.toml`; never log or return them.
-- The API binds `127.0.0.1` by default and refuses a non-loopback bind without an auth token.
+- Only this module writes `phi.db`; `apps/cli` queries it read-only (D3).
+- Every message has a stable dedupe key of line id plus provider message id; duplicate inserts return the existing row with `deduped: true`.
+- Webhook tokens are verified before payload parsing; request bodies are capped at 1 MiB; logs never include message bodies.
+- REST request and response shapes come from `packages/shared`; SQLite row mapping stays here.
+- The API binds `127.0.0.1` by default; a non-loopback listen requires API auth token config.
+- Adding a source type changes `packages/shared/src/config.ts`, adds a parser in `src/adapters.ts`, and updates `.agents/skills/phi-phone-messages/SKILL.md`.

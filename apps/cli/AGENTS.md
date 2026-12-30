@@ -1,22 +1,19 @@
 # apps/cli
 
-Owns the `phi` entrypoint: config resolution, process supervision, `up`/`down`/`status`, proxy lifecycle commands and direct database query.
+Owns the `phi` entrypoint: config resolution, background mail daemon supervision, status/log commands and direct read-only database queries.
 
 Read `docs/architecture.md` (Deployment, Modules, Flows, Failure handling) and records D2, D3 and D5 in `docs/design.md`. Read `.agents/skills/phi-config/SKILL.md` before changing config handling and `.agents/skills/phi-deploy/SKILL.md` before changing lifecycle commands.
 
 ## Layout
 
-Planned layout, created with the first package:
-
-- src/index.ts: binary entrypoint and command registration.
-- src/commands/: one file per subcommand group (up, down, status, proxy, db).
-- src/supervisor/: start, stop, pid, log and health checks for child processes.
-- src/config/: locate `phi.toml` and validate it through `packages/shared`.
+- src/index.ts: argument parsing and `up`, `down`, `status`, `logs`, `db query` commands.
+- src/supervisor.ts: spawn detached mail daemon, health polling, pid/log handling and stop logic.
+- src/db-query.ts: read-only SQLite query runner and table/JSON/CSV formatters.
 
 ## Rules
 
-- Commands stay thin: schema and contracts live in `packages/shared`, engine logic in `apps/proxy`, database writes in `apps/mail` (D2, D3).
-- `up` validates the whole config before starting anything and reports every validation error at once (D5).
-- `start` and `stop` are idempotent and clean stale pid files; stop sends SIGTERM and waits before forcing exit (D2).
-- `phi db query` opens SQLite read-only and never creates, migrates or writes the database (D3).
+- Commands stay thin: schema and config loading live in `packages/shared`, daemon logic in `apps/mail`; this module owns lifecycle and read access only (D2, D3).
+- `up` loads and validates the whole config and waits for `/health` before reporting success; startup failure kills the child, removes the pid file and prints the log tail (D5).
+- `start` and `stop` are idempotent, clean stale pid files, and refuse to signal a pid whose `/proc/<pid>/cmdline` is not a phi mail process (D2).
+- `phi db query` opens SQLite read-only and accepts only SELECT, WITH, PRAGMA or EXPLAIN; it never creates or migrates the database (D3).
 - `phi status` reads local state only and makes no network calls.

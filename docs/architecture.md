@@ -6,41 +6,37 @@ How the parts of phi fit together. The reasons behind each choice are records in
 
 phi is a local-first toolkit for one host, delivered as a TypeScript monorepo on Bun.
 
-- `apps/mail` receives email and phone (SMS) messages, indexes them in SQLite, and serves a REST API.
-- `apps/proxy` renders configs for and supervises the proxy engines sing-box, clash, xray and dae.
-- `apps/cli` is the single `phi` entrypoint: it loads one declarative `phi.toml`, starts, stops and checks services and proxy engines, and queries the message database directly.
+- `apps/mail` receives phone (SMS) messages through token-authenticated webhooks, indexes them in SQLite with FTS5, and serves a REST API. Email ingestion is designed on the same message store and lands after phone messages.
+- `apps/cli` is the single `phi` entrypoint: it loads one declarative `phi.toml`, starts, stops and checks the mail daemon, reads daemon logs, and queries the message database directly.
+- `apps/proxy` renders configs for and supervises the proxy engines sing-box, clash, xray and dae. This module is designed but not implemented yet.
 
 phi does not include a web UI, multi-tenant hosting, in-process proxy protocol implementations, or remote deployment automation. Remote requirements are documented in `docs/deploy-remote.md`.
 
 ## Deployment
 
-Local deployment is one host, one user, one config file. `phi up` reads `phi.toml`, validates it, starts the mail daemon and the declared proxy engines, and records process state under the user's state directory. `phi down` stops what `phi up` started.
+Local deployment is one host, one user, one config file. `phi up` reads `phi.toml`, validates it, spawns the mail daemon in the background, waits for `GET /health`, and writes the pid under the user's state directory. `phi down` stops that process. `phi status` reads the pid file without network calls.
 
 ```mermaid
 flowchart TB
     config["phi.toml"] --> cli["phi CLI (apps/cli)"]
-    cli --> supervisor["process supervisor"]
+    cli --> supervisor["process supervisor (pid + logs)"]
     supervisor --> mail["apps/mail daemon"]
-    supervisor --> adapters["apps/proxy adapters"]
-    adapters --> singbox["sing-box process"]
-    adapters --> clash["clash process"]
-    adapters --> xray["xray process"]
-    adapters --> dae["dae process"]
+    phone["iPhone shortcut / virtual phone provider"] -->|"POST /api/hooks/sms/<source>?token=..."| mail
     mail --> db[("SQLite phi.db with FTS5")]
     api["REST API (loopback)"] --- mail
     cli -->|"read-only query"| db
 ```
 
-The mail daemon is a long-running process. Proxy engines are external binaries found in `PATH` or at a path declared in `phi.toml`; each engine runs as its own child process. `phi` does not install engine binaries.
+Phone lines terminate at an iPhone forwarding automation or a virtual phone provider and reach the mail daemon over HTTP. For remote lines, the webhook path goes through a TLS reverse proxy or tunnel; see `docs/deploy-remote.md`.
 
 ## Modules
 
 | Module | Stack | Owns |
 | --- | --- | --- |
-| `apps/cli/` | Bun TypeScript | `phi` entrypoint, config resolution, `up`/`down`/`status`, proxy lifecycle commands, direct database query command, process supervisor |
-| `apps/mail/` | Bun TypeScript | message ingestion workers, source adapters, REST API, all writes to the message database |
-| `apps/proxy/` | Bun TypeScript | one adapter per proxy engine: config rendering, start, stop, check; engine-specific config validation |
-| `packages/shared/` | TypeScript | `phi.toml` schema, REST contracts, proxy adapter interface, shared status and error types |
+| `apps/cli/` | Bun TypeScript | `phi` entrypoint, config resolution, `up`/`down`/`status`/`logs`, direct read-only database query, process supervisor |
+| `apps/mail/` | Bun TypeScript | webhook ingress, phone payload adapters, REST API, SQLite schema, all writes to the message database |
+| `apps/proxy/` | Bun TypeScript | one adapter per proxy engine: config rendering, start, stop, check; engine-specific config validation (planned) |
+| `packages/shared/` | TypeScript | `phi.toml` schema and loader, E.164 normalization, REST payload types, service status types |
 | `deploy/` | Bun TypeScript | local setup scripts and config templates, remote deployment requirements |
 
 ## Contracts
@@ -49,41 +45,53 @@ Every value crossing a process or package boundary is typed once in `packages/sh
 
 | Contract | Defined in | Consumed by |
 | --- | --- | --- |
-| `phi.toml` schema (services, mail sources, proxy engines) | packages/shared/src/config.ts | `apps/cli`, `apps/mail`, `apps/proxy` |
-| REST routes and JSON payloads for messages, search and health | packages/shared/src/mail-api.ts | `apps/mail` server, `apps/cli` remote query command |
-| `ProxyEngine` interface: `renderConfig`, `start`, `stop`, `check` | packages/shared/src/proxy.ts | `apps/proxy`, `apps/cli` supervisor |
-| `ServiceStatus`: `running`, `stopped`, `unhealthy` with detail | packages/shared/src/status.ts | `apps/cli`, `apps/mail` health route |
+| `phi.toml` schema (service listen address, auth token reference, phone line sources) | `packages/shared/src/config.ts` | `apps/cli`, `apps/mail` |
+| REST routes and JSON payloads for health, messages and ingest responses | `packages/shared/src/mail-api.ts` | `apps/mail` server, API clients |
+| `ProxyEngine` interface: `renderConfig`, `start`, `stop`, `check` | packages/shared/src/proxy.ts (planned) | `apps/proxy`, `apps/cli` supervisor (planned) |
+| `ServiceStatus`: `running`, `stopped`, `unhealthy` with optional `pid` and `detail` | `packages/shared/src/status.ts` | `apps/cli` |
 
 ## Storage
 
 | Store | Location | Writer | Retention |
 | --- | --- | --- | --- |
 | Message database | `${XDG_DATA_HOME:-~/.local/share}/phi/phi.db` | `apps/mail` only | kept until the user deletes messages or the file |
-| Proxy runtime state: generated engine configs, pid files, logs | `${XDG_STATE_HOME:-~/.local/state}/phi/` | `apps/cli` supervisor and `apps/proxy` | latest config; logs rotated by size |
+| Runtime state: mail pid and log | `${XDG_STATE_HOME:-~/.local/state}/phi/` | `apps/cli` supervisor and `apps/mail` | pid file removed on stop; log appended |
 | Declarative config | `${XDG_CONFIG_HOME:-~/.config}/phi/phi.toml` | user | not managed by phi |
 
-The message database uses SQLite in WAL mode. Messages live in a normal table; a contentless FTS5 table indexes sender, recipients, subject and body for full-text search. The CLI opens the database in read-only mode for `phi db query`; all writes go through `apps/mail` so deduplication and migrations stay in one place.
+The message database uses SQLite in WAL mode with a 5 second busy timeout. Tables:
+
+- `lines`: one row per enabled `[mail.sources.<name>]` entry with `id`, `kind` (`iphone` or `virtual-phone`), `country` (ISO 3166-1 alpha-2), `phone_e164`, optional `device_id`, `sim_slot`, `carrier`, `enabled`, `updated_at`.
+- `messages`: `id`, `channel` (`sms`), `line_id` referencing `lines`, `provider_message_id`, `direction` (`inbound`), `from_e164`, `from_raw`, `to_e164`, `body`, `received_at` (epoch milliseconds UTC), `raw_payload` JSON text, `created_at`; unique index on `(line_id, provider_message_id)`.
+- `messages_fts`: external-content FTS5 table over `messages` indexing `body`, `from_e164`, `to_e164` with the `trigram` tokenizer and triggers keep it synchronized on insert, update and delete. Trigram matching supports substring and CJK search; terms shorter than three characters fall back to `LIKE`.
+
+`apps/mail` owns migrations (`PRAGMA user_version = 1`) and all writes. `phi db query` opens the database read-only and runs SELECT, WITH, PRAGMA or EXPLAIN statements; it never creates or migrates the file. Line state is upserted from `phi.toml` when the mail daemon starts; messages reference the line row rather than copying the country.
 
 ## Flows
 
 ### Message ingestion
 
-Source adapters poll or accept messages, normalize them into a single message record, deduplicate by source and source message id, and write batches in a transaction. The FTS index updates in the same transaction.
+A webhook arrives at `POST /api/hooks/sms/<source>`. The server resolves the source from enabled config, checks the per-source token from `Authorization: Bearer`, `X-Phi-Token` or the `token` query parameter, then parses the payload according to the source type:
+
+- `iphone`: JSON from an iOS Shortcuts automation or Fwrd. Accepts `content`/`text`/`message`/`body`, optional `sender`/`from`, optional `date`/`timestamp`, and a message id from `Idempotency-Key` or the payload; if no id is present, the SHA-256 of the raw body is the provider message id.
+- `virtual-phone`: JSON or `application/x-www-form-urlencoded`. Accepts common `from`/`sender`, `to`/`recipient`, `body`/`text`/`message`, `id`/`MessageSid`, and timestamp field names; missing recipient defaults to the line's `phone_number`.
+
+Sender numbers are normalized to E.164 with the line's country as the default region; non-number senders (short codes, alphanumeric IDs) stay in `from_raw` with `from_e164` null. Inserts use `ON CONFLICT (line_id, provider_message_id) DO NOTHING`, so retries and replays return the existing row with `deduped: true`.
 
 ```mermaid
 sequenceDiagram
-    participant S as source adapter (IMAP or SMS webhook)
+    participant G as phone gateway (iPhone or virtual provider)
     participant M as apps/mail
     participant D as SQLite phi.db
-    S->>M: normalized message batch
-    M->>D: BEGIN; insert messages; insert FTS rows; COMMIT
-    D-->>M: committed
-    M-->>S: acknowledge source cursor or webhook
+    G->>M: POST /api/hooks/sms/<source> + token
+    M->>M: verify token, parse adapter payload, normalize phone
+    M->>D: INSERT messages ... ON CONFLICT DO NOTHING RETURNING id
+    D-->>M: new row or existing row (dedupe)
+    M-->>G: 201 {id, deduped:false} or 200 {id, deduped:true}
 ```
 
 ### Message query
 
-The REST API and the CLI read the same database. The API is the path for remote callers and full payloads; `phi db query` is the local read-only shortcut.
+The REST API and the CLI read the same database. The API is the path for network callers and JSON pages; `phi db query` is the local read-only path for arbitrary SQL.
 
 ```mermaid
 sequenceDiagram
@@ -91,101 +99,82 @@ sequenceDiagram
     participant A as apps/mail REST API
     participant D as SQLite phi.db
     alt REST request
-        C->>A: GET /messages?q=...
-        A->>D: FTS5 MATCH and filters
+        C->>A: GET /messages?q=...&source=...&country=...&since=...&until=...&limit=...&offset=...
+        A->>D: FTS5 trigram MATCH (or LIKE fallback) + filters
         D-->>A: rows
-        A-->>C: JSON page
+        A-->>C: JSON {items, limit, offset, hasMore}
     else direct query
-        C->>D: read-only SELECT
+        C->>D: read-only SELECT / WITH / PRAGMA / EXPLAIN
         D-->>C: rows (table, JSON or CSV)
     end
 ```
 
-### Proxy engine lifecycle
-
-`phi proxy start <engine>` renders the engine config from `phi.toml`, validates it with the engine binary where the engine supports a validate command, writes it to the state directory, spawns the engine, and records its pid and log path. `check` reports process state plus an engine-specific probe. `stop` sends the engine's stop signal and waits for exit.
-
-```mermaid
-sequenceDiagram
-    participant U as user
-    participant C as phi CLI
-    participant P as apps/proxy adapter
-    participant E as engine binary
-    participant S as state directory
-    U->>C: phi proxy start sing-box
-    C->>P: renderConfig(phi.toml)
-    P-->>C: config text
-    C->>P: validate config
-    P->>E: sing-box check -c config
-    E-->>P: exit 0
-    P->>S: write config and pid file
-    P->>E: spawn
-    U->>C: phi proxy check sing-box
-    C->>P: check()
-    P->>E: probe
-    P-->>C: running or unhealthy with detail
-```
-
 ### Declarative bring-up
 
-`phi up` applies `phi.toml` as a whole: validate every section first, then start the mail daemon and each enabled proxy engine. `phi down` stops only processes whose pid files match the current state directory.
+`phi up` applies `phi.toml`: load and validate the file, resolve secret references, reject non-loopback listen addresses without an API token, then spawn the mail daemon with its stdout and stderr appended to `${XDG_STATE_HOME}/phi/mail.log`, write the pid file, and poll `/health` until the daemon responds. Startup failure kills the child, removes the pid file, and prints the tail of the log. `phi down` sends SIGTERM and waits up to 5 seconds before SIGKILL; stale pid files are cleaned.
 
 ```mermaid
 sequenceDiagram
     participant U as user
     participant C as phi CLI
-    participant V as packages/shared schema
-    participant P as proxy engines
+    participant V as packages/shared config loader
     participant M as mail daemon
     U->>C: phi up
-    C->>V: parse and validate phi.toml
+    C->>V: read phi.toml, decode schema, resolve tokens
     alt invalid config
-        V-->>C: validation errors
-        C-->>U: error, nothing started
+        V-->>C: validation error
+        C-->>U: exit 1, nothing started
     else valid config
-        C->>M: start if services.mail.enabled
-        C->>P: start each enabled engine
-        C-->>U: status table
+        C->>M: spawn bun apps/mail/src/index.ts --config <path>
+        C->>C: write pid file
+        C->>M: GET /health (retry until timeout)
+        M-->>C: 200 ok
+        C-->>U: mail running pid=... + listen URL
     end
 ```
 
+Proxy engine lifecycle is described in `docs/design.md` D4 and `.agents/skills/phi-proxy-engines/SKILL.md`; the CLI integration lands with `apps/proxy`.
+
 ## Security and permissions
 
-phi runs as a single local user. Data and state directories are created with mode `0700`; the database and generated engine configs use `0600`.
+phi runs as a single local user. Data and state directories are created with mode `0700`; the database, pid file and log file use `0600`.
 
-- The REST API binds `127.0.0.1` by default. Binding to any other address requires an auth token in config; remote access should use a TLS reverse proxy or an SSH tunnel, as described in `docs/deploy-remote.md`.
-- Mail and SMS provider credentials come from environment variables or files outside the repository. `phi.toml` names the variable or file path, never the secret value.
-- Engine processes that need TUN or privileged ports (dae, sing-box TUN) need root or `CAP_NET_ADMIN`. phi reports the missing capability and does not elevate privileges on its own.
-- Config validation runs in `apps/cli` before any process starts; request validation runs in the `apps/mail` API; engine config validation runs in `apps/proxy` before spawning.
+- The REST API and webhook routes bind `127.0.0.1` by default. Any non-loopback `services.mail.listen` requires `services.mail.auth_token_env` or `auth_token_file`, which protects `/health` and `/messages` with a bearer token; remote lines should reach the webhook path through a TLS reverse proxy or SSH tunnel as described in `docs/deploy-remote.md`.
+- Each phone source requires its own token from `token_env` or `token_file`; comparisons hash both values and use a timing-safe compare. The token may be sent as `Authorization: Bearer`, `X-Phi-Token`, or `?token=` because iOS forwarding apps such as Fwrd only let the user configure the URL.
+- `phi.toml` names environment variables or file paths, never secret values. Config loading runs in both CLI and daemon; both reject missing or empty secrets before starting.
+- Webhook bodies are capped at 1 MiB and must be valid JSON, or form encoding for `virtual-phone`; invalid payloads return 400 and are not stored. Structured logs record source, message id and dedupe status without message bodies.
+- Engine processes that need TUN or privileged ports (dae, sing-box TUN) will need root or `CAP_NET_ADMIN`; phi reports missing capabilities instead of elevating privileges.
 
 ## Observability
 
-Operators ask: is the mail daemon up and indexing, did a source fail, and which proxy engine is running and healthy?
+Operators ask: is the mail daemon up, what lines are configured, and which phone messages arrived?
 
-- `phi status` prints one row per configured service and engine with state, pid, uptime and last error, without making network calls.
-- `apps/mail` exposes `GET /health` with database reachability and per-source cursor state, and writes structured JSON logs to the state directory.
-- `apps/proxy` check results include the engine-specific probe outcome, not only pid liveness.
-- Engine stdout and stderr go to per-engine log files under the state directory.
+- `phi status` prints `mail running pid=<pid>` or `mail stopped`; `--json` returns a `ServiceStatus` object. It makes no network calls.
+- `phi logs --lines N` prints the tail of `${XDG_STATE_HOME}/phi/mail.log`.
+- `apps/mail` exposes `GET /health` returning `{status:"ok", database:"ok", sources:<enabled source count>}` and writes one JSON log line per startup, ingest and error event.
+- `GET /messages` and `phi db query` expose the stored rows, including `raw_payload` through SQL when debugging an adapter.
 
 ## Failure handling
 
-- Invalid `phi.toml` stops `phi up` before anything starts and reports all validation errors.
-- A source adapter failure is retried with backoff and does not block other sources; the failed source is marked unhealthy until its next success.
-- A crashed proxy engine is reported as `unhealthy` by `phi proxy check`; the supervisor does not restart it unless `phi up` is run again.
-- A crashed mail daemon leaves the SQLite database intact because writes are transactional; `phi status` shows the exited process and its last exit code.
-- A busy database yields `SQLITE_BUSY` to read-only CLI queries after the configured busy timeout; the CLI reports the busy state and exits non-zero instead of waiting indefinitely.
-- `phi down` ignores processes that already exited and removes stale pid files.
+- Invalid `phi.toml`, missing secret env vars or files, invalid E.164 line numbers, unsupported country codes, and non-loopback listen addresses without an API token make both `phi up` and the mail daemon exit with a clear error before binding.
+- `phi up` polls `/health` for up to 5 seconds; if the child exits or the timeout expires, it kills the child, removes the pid file and prints the log tail.
+- Retried webhooks are idempotent: a duplicate `(line_id, provider_message_id)` returns 200 with `deduped: true` instead of inserting a row.
+- Malformed payloads return 400; wrong tokens return 401; unknown sources return 404; payloads over 1 MiB return 413.
+- A crashed mail daemon leaves SQLite intact because each insert is atomic and WAL is enabled; `phi status` reports `stopped` when the pid is gone or belongs to a non-phi process.
+- `phi down` refuses to signal a pid whose `/proc/<pid>/cmdline` does not look like a phi mail process, cleans stale pid files, and escalates to SIGKILL after the stop timeout.
+- A busy database waits up to the 5 second busy timeout and reports the error to the caller.
 
 ## Performance
 
-- `phi db query` returns the first page for a typical FTS5 query on 100,000 messages within 100 ms on a laptop SSD, measured in an integration benchmark.
-- Ingestion writes in batches of up to 500 messages per transaction; measured by ingestion throughput logs.
-- `phi status` returns within 500 ms because it reads local pid and state files only.
-- REST message endpoints are paginated with a default page size of 50 and a maximum of 500.
+- `phi db query` runs one SQLite query in read-only mode; FTS5 trigram search uses the index for terms of three or more characters and LIKE for shorter terms.
+- `GET /messages` returns a default page of 50 rows, maximum 500, with `limit + 1` fetched to compute `hasMore`; ordering uses `received_at DESC, id DESC` and the `idx_messages_received_at` index.
+- `phi status` reads only the local pid file and `/proc` entry, with no network calls.
+- Message inserts are one SQLite statement per webhook; the FTS index updates through triggers in the same transaction.
 
 ## Open questions
 
-1. Which phone-message adapter ships first: SMS Gateway for Android webhooks, Textbee webhooks, or serial modem AT Gateway? Research and provider coverage are in `docs/mail-phone-messages.md`; email starts with IMAP.
-2. Which proxy engine is implemented first, and how much of each engine's config surface should the shared model expose in the first version?
-3. Which remote transport should be built once local flows work: SSH plus systemd units, or a container image?
-4. What auth model should a non-loopback REST API use beyond a static bearer token?
+1. Which additional phone adapters follow `iphone` and `virtual-phone`: SMS Gateway for Android, Textbee, Twilio/Telnyx/Plivo inbound webhooks, or serial modem AT Gateway? Provider coverage is in `docs/mail-phone-messages.md`.
+2. When do MMS attachments, RCS bridges and iMessage bridges enter the schema, and should attachments live in SQLite blobs or files under the data directory?
+3. Which proxy engine is implemented first, and how much of each engine's config surface should the shared model expose in the first version?
+4. Which remote transport should be built once local flows work: SSH plus systemd units, or a container image?
+5. What auth model should a non-loopback REST API use beyond a static bearer token?

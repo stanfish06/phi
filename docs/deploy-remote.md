@@ -16,7 +16,7 @@ A remote host runs the same artifacts and the same `phi.toml` as a local host. T
 | Engine binaries | `sing-box`, `clash`, `xray` and `dae` installed in `PATH` or at paths in `phi.toml`; only engines enabled in the config are required |
 | Service user | Dedicated unprivileged user (for example `phi`) owning config, data and state directories |
 | Directories | Config `${XDG_CONFIG_HOME:-~/.config}/phi`, data `${XDG_DATA_HOME:-~/.local/share}/phi`, state `${XDG_STATE_HOME:-~/.local/state}/phi`; directories `0700`, files `0600` |
-| Network | REST API bound to loopback by default; remote access through a TLS reverse proxy or SSH tunnel, or a non-loopback bind with an auth token. Phone gateways in other countries push SMS webhooks to `/api/hooks/sms/<source>` through that TLS proxy/tunnel or a private SMSGate server |
+| Network | REST API bound to loopback by default; remote access through a TLS reverse proxy or SSH tunnel, or a non-loopback bind with an auth token. Phone gateways in other countries push SMS webhooks to `/api/hooks/sms/<source>` through that TLS proxy/tunnel |
 | Secrets | Mail and SMS credentials delivered through a root- or service-owned environment file with mode `0600`, never in `phi.toml` in git |
 | Elevated engines | TUN or privileged-port engines (`dae`, `sing-box` TUN) run under a systemd unit with the needed capabilities (`CAP_NET_ADMIN`) or as a dedicated root-owned unit; `phi` itself stays unprivileged |
 | Ports | Only the REST API port (default `8787`, loopback) and the inbound proxy ports declared by enabled engines opened in the firewall |
@@ -46,7 +46,7 @@ The transport for this contract is an open question in `docs/architecture.md`: S
 
 ## Phone gateway ingress
 
-A phone gateway (Android app or modem gateway) in another country needs an HTTPS endpoint it can reach. Keep the mail REST API on loopback and expose only the webhook path through a TLS reverse proxy or tunnel (Tailscale, Cloudflare Tunnel, or equivalent). Each phone line source has its own signing secret from a `0600` environment file, and the webhook handler verifies the signature against the raw body before storing a message.
+A phone gateway (Android app or modem gateway) in another country needs an HTTPS endpoint it can reach. Keep the mail REST API on loopback and expose only the webhook path through a TLS reverse proxy or tunnel (Tailscale, Cloudflare Tunnel, or equivalent). Each phone line source has its own token from a `0600` environment file, and the webhook handler verifies the token before storing a message.
 
 ## Security checklist
 

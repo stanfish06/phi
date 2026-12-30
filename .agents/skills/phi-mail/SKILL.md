@@ -1,58 +1,52 @@
 ---
 name: phi-mail
-description: Configure email and phone message sources for apps/mail, query the message database directly with the CLI, and use the REST API. Use when configuring mail or SMS ingestion, editing apps/mail, or adding a source adapter.
+description: Configure and query phi phone message ingestion: iphone and virtual-phone webhook sources, REST API, SQLite schema and direct db queries. Use when configuring phone sources, editing apps/mail, or querying stored messages.
 ---
 
 # Mail and message indexing
 
-`apps/mail` ingests email and phone (SMS) messages, indexes them in SQLite with FTS5, and serves a REST API over the same database. Config sections and secret conventions are in `.agents/skills/phi-config/SKILL.md`.
+`apps/mail` ingests phone messages from webhook sources, indexes them in SQLite with FTS5, and serves a REST API over the same database. Config sections and secret conventions are in `.agents/skills/phi-config/SKILL.md`. Phone source payload formats are in `.agents/skills/phi-phone-messages/SKILL.md`.
 
 ## Sources
 
-Sources are configured as `[mail.sources.<name>]` with a `type` that selects an adapter in `apps/mail/src/sources/<type>.ts`. Phone sources are line-centric and support different countries; see `.agents/skills/phi-phone-messages/SKILL.md` and `docs/mail-phone-messages.md`.
+Sources are configured as `[mail.sources.<name>]` with a `type` that selects a parser in `apps/mail/src/adapters.ts`.
 
 | Type | Input | Required fields | Notes |
 | --- | --- | --- | --- |
-| `imap` | Polls a mailbox over IMAP | `host`, `port`, `tls`, `mailbox`, `username`, `password_env` or `password_file` | Port 993 with `tls = true` is the standard IMAP over TLS setup; use an app password when the provider requires one |
-| `sms-gateway-android` | Webhook from SMS Gateway for Android or AT Gateway (one line per source) | `country`, `phone_number`, `signing_key_env` or `signing_key_file` | HMAC-SHA256 over raw body plus timestamp; see `.agents/skills/phi-phone-messages/SKILL.md` |
-| `textbee` | Webhook from Textbee Android gateway | `country`, `phone_number`, `device_id`, `webhook_secret_env` or `webhook_secret_file` | Signed `X-Textbee-Signature`; see phone skill |
-| `sms-webhook` | Generic HTTP POST from SmsForwarder or a custom forwarder | `country`, `phone_number`, `token_env` or `token_file` | Bearer token plus optional HMAC; no provider payload assumptions |
+| `iphone` | JSON POST from Fwrd, iOS Shortcuts or another iPhone forwarder | `country`, `phone_number`, `token_env` or `token_file` | Reads `content`/`text`/`message`/`body`, optional `sender`/`from`, optional `date`/`timestamp`/`receivedAt`; id from `Idempotency-Key` or payload id, else SHA-256 of raw body |
+| `virtual-phone` | JSON or form-encoded POST from a virtual number provider or forwarder | `country`, `phone_number`, `token_env` or `token_file` | Reads common field names: `from`/`sender`, `to`/`recipient`, `body`/`text`/`message`/`content`, `id`/`MessageSid`/`SmsSid`/`smsId`, timestamp fields; missing recipient defaults to line `phone_number` |
 
-New source types:
+Rules:
 
-1. Add a schema variant in `packages/shared/src/config.ts`.
-2. Implement the adapter in `apps/mail/src/sources/<type>.ts`: normalize to the shared message record and provide a stable source message id.
-3. Document the required fields in the table above and add the TOML example to the source directory README or this skill.
-4. Test normalization plus duplicate import against a temp database.
-
-Rules for every adapter:
-
-- Dedupe key is source name plus source message id; re-importing the same message inserts no row.
-- One adapter failing retries with backoff and does not block other sources.
-- Incoming payloads are untrusted data: validate fields, cap body size and never evaluate content.
-- Credentials come from `*_env` or `*_file` entries only and are never logged.
+- Each source needs its own token via `token_env` or `token_file`; the webhook accepts `Authorization: Bearer`, `X-Phi-Token`, or `?token=`.
+- Parsed sender numbers are normalized to E.164 with the line `country` as default region through libphonenumber-js; non-number senders (short codes, names) store in `from_raw` with `from_e164` null.
+- Dedupe key is `(line_id, provider_message_id)`. A webhook retry returns the existing id with `deduped: true`.
 
 ## REST API
 
-The server listens on `127.0.0.1:8787` by default (configurable under `[services.mail]`). Route and payload types live in `packages/shared/src/mail-api.ts`.
+The server listens on `127.0.0.1:8787` by default (`[services.mail] listen`). Payload types live in `packages/shared/src/mail-api.ts`.
 
-- `GET /health`: database reachability and per-source cursor state.
-- `GET /messages?q=<fts>&limit=<n>&offset=<n>`: paginated message list; `q` runs an FTS5 search over sender, recipients, subject and body. Default page size 50, maximum 500.
-- Authentication: loopback requests need no token. A non-loopback bind requires `auth_token_env` or `auth_token_file` and requests send `Authorization: Bearer <token>`.
+- `POST /api/hooks/sms/<source>?token=...`: parse, normalize and insert one inbound message; returns 201 `{ok, id, deduped:false}` for a new row, 200 with `deduped:true` for a duplicate, 400 for bad payload, 401 for bad token, 404 for unknown source, 413 for bodies over 1 MiB.
+- `GET /health`: `{status:"ok", database:"ok", sources:<count>}`. Requires API auth when configured.
+- `GET /messages`: query params `q`, `source`, `country`, `from`, `since`, `until`, `limit` (default 50, max 500), `offset`; returns `{items, limit, offset, hasMore}`. Requires API auth when configured.
+- `GET /messages/:id`: one message record. Requires API auth when configured.
 
-Remote access uses an SSH tunnel or a TLS reverse proxy, never an unauthenticated public bind. Requirements are in `docs/deploy-remote.md`.
+`services.mail.auth_token_env`/`auth_token_file` requires a bearer/custom/query token on `/health`, `/messages` and `/messages/:id`. Non-loopback listen without it fails config validation.
 
-## Direct query
+## Database
 
-`phi db query` opens the database read-only; it never creates, migrates or writes it. Writes go through `apps/mail` only.
+SQLite at `${XDG_DATA_HOME:-~/.local/share}/phi/phi.db` in WAL mode, 5 second busy timeout. Tables:
+
+- `lines`: `id`, `kind`, `country`, `phone_e164`, `device_id`, `sim_slot`, `carrier`, `enabled`, `updated_at` (upserted from config on daemon start).
+- `messages`: `id`, `channel` (`sms`), `line_id` references `lines(id)`, `provider_message_id`, `direction`, `from_e164`, `from_raw`, `to_e164`, `body`, `received_at` (epoch ms UTC), `raw_payload` (JSON text), `created_at`; unique on `(line_id, provider_message_id)`.
+- `messages_fts`: external-content FTS5 table (`body`, `from_e164`, `to_e164`) with trigram tokenizer and sync triggers. MATCH terms of three or more characters index substrings such as CJK words; shorter terms fall back to `LIKE`.
+
+Only `apps/mail` writes the database. `phi db query` opens it read-only and accepts SELECT/WITH/PRAGMA/EXPLAIN, printing table, JSON or CSV.
+
+## Direct query examples
 
 ```bash
-phi db query "SELECT count(*) FROM messages"
-phi db query --format json "SELECT id, source, sender, received_at FROM messages ORDER BY received_at DESC LIMIT 20"
-phi db query --format csv "SELECT id, subject FROM messages WHERE id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH 'invoice') ORDER BY received_at DESC LIMIT 20"
+bun run phi -- db query "SELECT l.id AS line, l.country, m.from_raw, m.body, m.received_at FROM messages m JOIN lines l ON l.id = m.line_id ORDER BY m.received_at DESC LIMIT 20"
+bun run phi -- db query "SELECT m.id, m.body FROM messages m WHERE m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH '验证码')" --format json
+bun run phi -- db query "SELECT line_id, count(*) AS n FROM messages GROUP BY line_id" --format csv
 ```
-
-- Formats: `table` (default), `json`, `csv`.
-- Read-only mode still needs the database to exist; if `phi.db` is missing the command reports that the mail daemon has not run yet.
-- A busy database is retried up to the busy timeout, then reported with a non-zero exit.
-- Table and column names come from migrations in `apps/mail/src/store/`; keep queries in docs and skills aligned with the latest migration.

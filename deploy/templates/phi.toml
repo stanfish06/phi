@@ -1,44 +1,29 @@
-# Example host config. Copy to ${XDG_CONFIG_HOME:-~/.config}/phi/phi.toml
-# and adjust. Secrets are referenced by environment variable or file name.
+# Copy to ${XDG_CONFIG_HOME:-~/.config}/phi/phi.toml and adjust.
+# Secrets are referenced by environment variable or file name.
 
 [services.mail]
 enabled = true
 listen = "127.0.0.1:8787"
-# Required when listen is not a loopback address.
+# Required when listen is not loopback.
 # auth_token_env = "PHI_API_TOKEN"
 
-[mail.sources.personal-imap]
-type = "imap"
-host = "imap.example.com"
-port = 993
-tls = true
-mailbox = "INBOX"
-username = "me@example.com"
-password_env = "PHI_IMAP_PASSWORD"
+# Physical iPhone via iOS Shortcuts / Fwrd forwarding to
+# POST /api/hooks/sms/iphone?token=$PHI_IPHONE_TOKEN
+[mail.sources.iphone]
+type = "iphone"
+country = "US"
+phone_number = "+12025550123"
+token_env = "PHI_IPHONE_TOKEN"
+# device_id = "my-iphone"
 
-[mail.sources.phone-cn]
-type = "textbee"
-country = "CN"
-phone_number = "+8613800000000"
-device_id = "textbee-device-id"
-webhook_secret_env = "PHI_TEXTBEE_CN_SECRET"
+# Virtual phone number / provider webhook to
+# POST /api/hooks/sms/virtual-line?token=$PHI_VIRTUAL_TOKEN
+[mail.sources.virtual-line]
+type = "virtual-phone"
+country = "US"
+phone_number = "+12025550124"
+token_env = "PHI_VIRTUAL_TOKEN"
 
-[proxy]
-default_engine = "sing-box"
-
-[proxy.engines.sing-box]
-enabled = true
-binary = "sing-box"
-
-[proxy.engines.clash]
-enabled = false
-# The clash adapter targets mihomo; point binary at clash only for legacy Clash.
-binary = "mihomo"
-
-[proxy.engines.xray]
-enabled = false
-binary = "xray"
-
-[proxy.engines.dae]
-enabled = false
-binary = "dae"
+# [proxy.engines.sing-box]
+# enabled = true
+# binary = "sing-box"

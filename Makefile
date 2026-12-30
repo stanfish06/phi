@@ -3,7 +3,7 @@ SHELL := bash
 .SHELLFLAGS := -eu -o pipefail -c
 .DEFAULT_GOAL := help
 
-.PHONY: help docs check test e2e
+.PHONY: help docs format format-check lint typecheck unit test e2e build check
 
 help: ## List targets
 	@awk 'BEGIN {FS = ":.*## "} /^[a-z-]+:.*## / {printf "  %-14s %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -11,13 +11,29 @@ help: ## List targets
 docs: ## Check doc structure, links and decision references
 	agentdoc check
 
-check: docs ## Docs, format, lint, types, tests, build
-	@echo "add format, lint, type, test and build commands here"
+format: ## Format TypeScript sources
+	bun run format
 
-test: ## Run unit and integration tests
-	@echo "No packages implemented yet; see docs/testing.md" >&2
-	@exit 1
+format-check: ## Check TypeScript formatting
+	bun run format:check
 
-e2e: ## Run end-to-end tests
-	@echo "No packages implemented yet; see docs/testing.md" >&2
-	@exit 1
+lint: ## Lint TypeScript sources
+	bun run lint
+
+typecheck: ## Type-check all workspaces
+	bun run typecheck
+
+unit: ## Run unit and integration tests (excluding CLI process e2e)
+	bun test packages apps/mail apps/cli/src/db-query.test.ts
+
+test: ## Run all bun tests
+	bun test
+
+e2e: ## Run CLI lifecycle end-to-end tests
+	bun test apps/cli/src/cli.integration.test.ts
+
+build: ## Type-check and verify the CLI entrypoint loads
+	bun build apps/cli/src/index.ts --target=bun --outfile=/tmp/phi-cli-build.js >/dev/null
+	@rm -f /tmp/phi-cli-build.js
+
+check: docs format-check lint typecheck test ## Full check
