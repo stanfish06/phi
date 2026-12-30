@@ -6,7 +6,7 @@ How the parts of phi fit together. The reasons behind each choice are records in
 
 phi is a local-first toolkit for one host, delivered as a TypeScript monorepo on Bun.
 
-- `apps/mail` receives phone (SMS) messages through token-authenticated webhooks, indexes Maildir email with a mu-compatible command set, pulls configured IMAP accounts into Maildir through its built-in sync client, stores both in SQLite with FTS5, and serves a REST API for phone messages. Detailed email commands, IMAP config and tables are in `docs/mail-email.md`.
+- `apps/mail` receives phone (SMS) messages through token-authenticated webhooks, stores email raw blobs and parsed metadata directly in SQLite with a mu-compatible command set, pulls configured IMAP accounts through its built-in sync client, and serves a REST API for phone messages. Detailed email commands, IMAP config, export formats and tables are in `docs/mail-email.md`.
 - `apps/cli` is the single `phi` entrypoint: grouped, colorized help, one declarative `phi.toml`, mail daemon lifecycle and logs, structured `phi messages` queries, and `phi email` commands.
 - `apps/proxy` renders configs for and supervises the proxy engines sing-box, clash, xray and dae. This module is designed but not implemented yet.
 
@@ -22,8 +22,9 @@ flowchart TB
     cli --> supervisor["process supervisor (pid + logs)"]
     supervisor --> mail["apps/mail daemon"]
     gateway["SMS gateway: Android app, iPhone automation, modem, virtual number or CPaaS"] -->|"POST /api/hooks/sms/<source>?token=..."| mail
-    maildir["Maildir files"] -->|"phi email index / add"| mail
     imap["IMAP accounts (Gmail, etc.)"] -->|"phi email sync / daemon poll"| mail
+    files["eml import files"] -->|"phi email add"| mail
+    mail -->|"phi email export / messages --output"| exports["txt, md, json, eml, mbox files"]
     mail --> db[("SQLite phi.db with FTS5")]
     api["REST API (loopback)"] --- mail
     cli -->|"structured query / email commands"| db
@@ -36,7 +37,7 @@ A line is a phone number plus a country and token. Any gateway that terminates t
 | Module | Stack | Owns |
 | --- | --- | --- |
 | `apps/cli/` | Bun TypeScript | `phi` entrypoint, grouped colored help, config resolution and `config` view, `up`/`down`/`status`/`logs`, `messages` query, `email` command dispatch, process supervisor |
-| `apps/mail/` | Bun TypeScript | webhook ingress, phone payload adapters, REST API, SQLite schema, Maildir email indexing/query/operations, IMAP client/sync loop, database writes |
+| `apps/mail/` | Bun TypeScript | webhook ingress, phone payload adapters, REST API, SQLite schema, SQLite email storage/query/operations, IMAP client/sync loop, database writes |
 | `apps/proxy/` | Bun TypeScript | one adapter per proxy engine: config rendering, start, stop, check; engine-specific config validation (planned) |
 | `packages/shared/` | TypeScript | `phi.toml` schema and loader, E.164 normalization, REST payload types, service status types |
 | `deploy/` | Bun TypeScript | local setup scripts and config templates, remote deployment requirements |
@@ -67,7 +68,7 @@ The message database uses SQLite in WAL mode with a 5 second busy timeout. Table
 - `messages`: `id`, `channel` (`sms`), `line_id` referencing `lines`, `provider_message_id`, `direction` (`inbound`), `from_e164`, `from_raw`, `to_e164`, `body`, `received_at` (epoch milliseconds UTC), `raw_payload` JSON text, `created_at`; unique index on `(line_id, provider_message_id)`.
 - `messages_fts`: external-content FTS5 table over `messages` indexing `body`, `from_e164`, `to_e164` with the `trigram` tokenizer and triggers keep it synchronized on insert, update and delete. Trigram matching supports substring and CJK search; terms shorter than three characters fall back to `LIKE`.
 
-Email and IMAP tables (`PRAGMA user_version = 3`): `email_settings`, `email_messages`, `email_parts`, `email_contacts`, `email_labels`, `email_message_labels`, `email_folders`, `email_fts` (trigram FTS5 over subject, address, body and embed text), `email_imap_folders` (per-account/folder UIDVALIDITY/UIDNEXT/last UID/sync status) and `email_imap_messages` (UID-to-file mapping and flag letters). Columns and command behavior are in `docs/mail-email.md`.
+Email and IMAP tables (`PRAGMA user_version = 4`): `email_messages` (raw RFC 822 BLOB, parsed fields, logical folder, flags, `db://email/<id>` path and IMAP identity columns), `email_settings`, `email_parts`, `email_contacts`, `email_labels`, `email_message_labels`, `email_fts` (trigram FTS5 over subject, address, body and embed text) and `email_imap_folders` (per-account/folder UIDVALIDITY/UIDNEXT/last UID/sync status). Schema v4 drops the old `email_imap_messages` file mapping table and imports legacy Maildir files into `raw`; there are no Maildir files in the new design. Columns and command behavior are in `docs/mail-email.md`.
 
 `apps/mail` owns migrations and all writes. `phi email` subcommands call the library operations directly, so email indexing works with the daemon stopped; the daemon and CLI share SQLite WAL with a 5 second busy timeout. `phi messages` opens SQLite read-only through the shared `listMessages` query; `phi config` prints the database path for tools such as `sqlite3`. Line state is upserted from `phi.toml` when the mail daemon starts; messages reference the line row rather than copying the country.
 
@@ -116,11 +117,11 @@ sequenceDiagram
 
 ### Email indexing and query
 
-`phi email init` stores Maildir settings, `phi email index` walks Maildirs and updates `email_messages`, `email_parts`, `email_contacts`, threads and `email_fts` in one transaction per run, and `phi email find` parses the mu query language into parameterized SQL against the same tables. `view`, `extract`, `verify`, `move`, `labels`, `add`, `remove`, `mkdir`, `sync` and `cfind` operate on files and database rows as described in `docs/mail-email.md`.
+`phi email init` stores address/parser settings, `phi email add` imports `.eml` files as raw blobs, `phi email index` reparses stored blobs and rebuilds fields/parts/threads/contacts, and `phi email find` parses the mu query language into parameterized SQL against the same tables. `view`, `export`, `extract`, `verify`, `move`, `labels`, `remove`, `sync` and `cfind` operate on database rows as described in `docs/mail-email.md`.
 
 ### IMAP sync
 
-`[mail.accounts.<name>]` configures an IMAP server and secret reference. The built-in client authenticates over TLS with `LOGIN`, selects each configured folder, fetches new UIDs with `UID FETCH <start>:* (UID FLAGS INTERNALDATE BODY.PEEK[])`, writes Maildir files, and reconciles folder flags with `UID FETCH 1:* (UID FLAGS)`. `email_imap_folders` tracks UIDVALIDITY/UIDNEXT/last UID; `email_imap_messages` maps UIDs to files and flags. `phi email sync` runs one pass; the mail daemon runs one polling loop per enabled account. A UIDVALIDITY change or `--full` removes tracked local copies and indexed rows for the folder before refetching. Sync is currently one-way server-to-local; remote expunges, local move/flag push, OAuth2, IDLE and QRESYNC are deferred (D9).
+`[mail.accounts.<name>]` configures an IMAP server, secret reference and optional logical `folder_prefix`. The built-in client authenticates over TLS with `LOGIN`, selects each configured folder, fetches `UID FETCH 1:* (UID FLAGS)` metadata, compares it with existing IMAP rows in `email_messages`, and fetches only missing UIDs with batched `BODY.PEEK[]`. Each batch commits raw blobs, parsed rows and `email_imap_folders` state in SQLite; flag changes are database updates. `phi email sync` runs one pass; the mail daemon runs one polling loop per enabled account. A UIDVALIDITY change or `--full` deletes stored rows for the folder before refetching. Sync is one-way server-to-local; remote expunges, local move/flag push, OAuth2, IDLE and QRESYNC are deferred (D9, D10).
 
 ### Declarative bring-up
 
@@ -165,7 +166,7 @@ Operators ask: is the mail daemon up, what lines are configured, and which phone
 - `phi status` prints `mail running pid=<pid>` or `mail stopped`; `--json` returns a `ServiceStatus` object. It makes no network calls.
 - `phi logs --lines N` prints the tail of `${XDG_STATE_HOME}/phi/mail.log`.
 - `apps/mail` exposes `GET /health` returning `{status:"ok", database:"ok", sources:<enabled source count>}` and writes one JSON log line per startup, ingest and error event.
-- `GET /messages` and `phi messages` expose stored phone rows; `phi email find --format json2` exposes email rows. Raw inspection uses `sqlite3` with the path from `phi config` when debugging an adapter.
+- `GET /messages` and `phi messages` expose stored phone rows; `phi email find --format json2` exposes email rows. `--output` on messages/email commands writes exported txt/md/json/csv/eml/mbox files. Raw inspection uses `sqlite3` with the path from `phi config` when debugging an adapter.
 
 ## Failure handling
 
@@ -192,3 +193,4 @@ Operators ask: is the mail daemon up, what lines are configured, and which phone
 4. Which remote transport should be built once local flows work: SSH plus systemd units, or a container image?
 5. What auth model should a non-loopback REST API use beyond a static bearer token?
 6. When should IMAP sync push local move/flag changes and delete remotely expunged messages, and when is OAuth2/XOAUTH2 added for accounts without app passwords?
+7. What compaction strategy is needed when the SQLite database grows with large mailboxes, and which additional binary export formats (zip/tar) are needed beyond per-file and mbox output?

@@ -10,9 +10,11 @@ Each record states the context, the decision, the alternatives considered and th
 | D4 | Proxy engines stay external binaries behind adapters | Implementing proxy protocols in-process |
 | D5 | Local-first declarative deployment with remote requirements documented | Container orchestration and cloud IaC from day one |
 | D6 | Phone messages arrive through token-authenticated per-line webhooks | Per-provider polling daemons and built-in GSM hardware control |
-| D7 | Email mirrors mu's Maildir CLI on SQLite FTS5 instead of Xapian | Reimplementing only a minimal mail fetcher or embedding mu4e |
+| D7 | Email mirrors mu's CLI on SQLite FTS5 instead of Xapian | Reimplementing only a minimal mail fetcher or embedding mu4e |
 | D8 | Grouped colorized CLI with structured queries, no raw SQL passthrough | A flat help screen and `phi db query <sql>` |
-| D9 | Built-in IMAP sync service on Maildir and SQLite | Depending on isync/mbsync or an IMAP library |
+| D9 | Built-in IMAP sync service storing messages in SQLite | Depending on isync/mbsync or an IMAP library |
+| D10 | Raw email stored only in SQLite; no Maildir files | Keeping Maildir files and SQLite metadata as two sources of truth |
+| D11 | CLI export to common formats with batch file/directory output | Printing only to stdout or requiring separate tools |
 
 ## D1. Use TypeScript on Bun across the monorepo
 
@@ -94,19 +96,19 @@ Alternatives:
 Consequences: Every phone line needs an inbound HTTP path; local usage targets loopback, and remote gateways need a TLS reverse proxy or tunnel. Gateways with custom headers can send the token as a header; URL-only senders use the query parameter. Provider-specific HMAC/signature verification and history backfill are added as adapters while the line and message schema stays fixed.
 
 
-## D7. Email mirrors mu's Maildir CLI on SQLite FTS5 instead of Xapian
+## D7. Email mirrors mu's CLI on SQLite FTS5 instead of Xapian
 
-Context: Email needs the same local workflow as GNU mu: index Maildirs, query with `from:`/`subject:`/flag/date/size fields, view and extract MIME parts, move messages and their flags, labels, contacts, threads and PGP/MIME verification. mu's index backend is Xapian and its ecosystem includes mu4e and a Guile server.
+Context: Email needs the local workflow of GNU mu: search with `from:`/`subject:`/flag/date/size fields, view and extract MIME parts, move messages and flags, labels, contacts, threads and PGP/MIME verification. mu uses Xapian and a Maildir store with mu4e/Guile integrations.
 
-Decision: Port mu's CLI behavior and storage semantics to `apps/mail/src/email/` on top of the shared SQLite database and FTS5 trigram tokenizer. Keep Maildir files as the source of truth, store labels in `email_labels`/`email_message_labels` instead of filenames, and keep the mu query language, output formats (`plain`, `links`, `xml`, `sexp`, `json`, `json2`), bookmarks, contacts formats and command flags. Do not replicate `mu server`, `scm` or `script`, which serve mu4e/Guile integrations.
+Decision: Port mu's query language, command structure, output formats, bookmarks, contacts formats and operations to `apps/mail/src/email/` on SQLite FTS5. Store labels in `email_labels`/`email_message_labels`. Maildir files from the original version are replaced by SQLite raw blobs in D10. Do not replicate `mu server`, `scm` or `script`.
 
 Alternatives:
 
-- A minimal email fetcher with only list and search: misses mu's move/flag, extract, labels, cfind and threading workflows.
-- Keep mu's Xapian store and shell out to the mu binary: adds a C++ dependency and two databases; SQLite FTS5 already handles substring and CJK matching.
-- Build an IMAP client instead of reading Maildir: requires credentials and a network sync layer, while existing Maildir consumers already write files.
+- A minimal email fetcher with only list and search: misses mu's extract/labels/cfind/threading workflows.
+- Keep mu's Xapian store and shell out to the mu binary: adds a C++ dependency and two databases; SQLite FTS5 handles substring and CJK matching.
+- Keep the original Maildir source of truth: caused the two-place consistency failures resolved by D10.
 
-Consequences: One SQLite file holds phone and email data, backup stays a file copy, and the CLI works without a daemon. Xapian-only tuning and mu4e server integrations are not available; PDF attachment text requires `pdftotext` and verification requires `gpg`, both optional. Mapping details and intentional deviations are in `docs/mail-email.md`.
+Consequences: One SQLite file holds phone and email data; backup stays a file copy and the CLI works without a daemon. Xapian tuning and mu4e server integrations are not available; PDF attachment text requires `pdftotext` and verification requires `gpg`. Maildir-only commands (`mkdir`, `links`, file-based move) are dropped. Mapping details are in `docs/mail-email.md`.
 
 ## D8. Grouped colorized CLI with structured queries, no raw SQL passthrough
 
@@ -122,17 +124,44 @@ Alternatives:
 Consequences: Help is longer but scanned by group; command-specific usage is available with `phi <command> --help`; scripts get stable table/CSV/JSON output from structured queries. The command parser is local to `apps/cli` and must stay in sync with the help table.
 
 
-## D9. Built-in IMAP sync service on Maildir and SQLite
+## D9. Built-in IMAP sync service storing messages in SQLite
 
-Context: Email reaches phi through Maildir files; Gmail and other IMAP servers need to pull messages and flags into that Maildir without relying on an external sync binary while keeping mu-style commands and one SQLite file. Proxy engines stay external because protocol/OS-surface maintenance is much larger; focused IMAP sync is practical in-house.
+Context: Gmail and other IMAP servers need to pull messages and flags into phi without relying on an external sync binary. The project goal is to stay independent of external tools where a focused implementation is practical; proxy engines stay external because protocol/OS-surface maintenance is much larger.
 
-Decision: Implement an IMAP4rev1 client/sync loop in `apps/mail/src/imap/`: implicit TLS via `node:tls`, `LOGIN` with an app password from `password_env`/`password_file`, `SELECT`, `UID FETCH` with `BODY.PEEK[]` and `UID FLAGS`, `LOGOUT`. Configure `[mail.accounts.<name>]`. Store folder state in `email_imap_folders` and UID-to-file mappings in `email_imap_messages`. Write messages atomically as `imap-<uid>:2,<flags>` Maildir files, then reuse the indexer. Reconcile flags by renaming files and updating `email_messages.path` in place so row ids/labels survive. `phi email sync` runs one pass; the daemon polls enabled accounts using `poll_interval_seconds`.
+Decision: Implement an IMAP4rev1 client/sync loop in `apps/mail/src/imap/`: implicit TLS via `node:tls`, `LOGIN` with an app password from `password_env`/`password_file`, `SELECT`, `UID FETCH` for `UID FLAGS` metadata and batched `BODY.PEEK[]`, and `LOGOUT`. Configure `[mail.accounts.<name>]` with logical `folder_prefix`. Store state in `email_imap_folders` and messages directly in `email_messages` with IMAP identity columns. Each batch commits raw blobs and parsed rows in one transaction; missing UIDs are detected from the flags pass so interrupted syncs resume without refetching stored messages. `phi email sync` runs one pass; the daemon polls enabled accounts using `poll_interval_seconds`.
 
 Alternatives:
 
 - Require `isync`/`mbsync` or `offlineimap`: adds an external binary and second config/state path for a sync job phi can own.
 - Use a third-party IMAP library: another dependency; `node:tls` plus a literal parser covers `LOGIN`/`SELECT`/`UID FETCH`.
-- Fetch directly into SQLite without Maildir files: breaks mu's file-backed model and `view`, `extract`, `move`, file indexing.
+- Fetch into Maildir first: replaced by D10; direct SQLite writes give atomic checkpoints and no filesystem sync step.
 - Full two-way sync, IDLE and OAuth2 up front: larger scope; app passwords and polling cover the first Gmail test.
 
-Consequences: Gmail sync needs only Bun and an app password; schema is version 3 with two IMAP state tables. Current limits: one-way server-to-local sync, remote expunges not removed locally, local moves/flags not pushed, polling instead of `IDLE`, no OAuth2/XOAUTH2 or QRESYNC. Covered by fake IMAP tests and a live Gmail pass.
+Consequences: Gmail sync needs only Bun and an app password; schema version 4 uses SQLite for raw messages and sync state. Current limits: one-way server-to-local sync, remote expunges not removed locally, local moves/flags not pushed, polling instead of `IDLE`, no OAuth2/XOAUTH2 or QRESYNC. Covered by fake IMAP tests; one live Gmail pass validates login.
+
+## D10. Raw email stored only in SQLite; no Maildir files
+
+Context: The first email implementation followed mu's Maildir storage and wrote files while storing parsed rows and UID mappings in SQLite. Deleting the Maildir folder left orphaned DB rows and broken paths; interrupted syncs had files without indexed rows; flag changes required file renames and dual updates. Two writable sources of truth made failure states inevitable for no benefit to a single-user tool whose UI is phi itself.
+
+Decision: Store the complete raw RFC 822 message as `email_messages.raw BLOB` in `phi.db` alongside parsed metadata, parts metadata, flags, logical folder and IMAP identity columns. Use `db://email/<id>` as a stable reference (`path`); labels, contacts, threads and FTS stay in the same database. IMAP sync writes rows directly in batch transactions; flags and folder moves are `UPDATE` statements; deleting a row removes the content. Keep logical folder paths (`/gmail/INBOX`, `/imported`) in the existing `maildir` column for query compatibility, and accept legacy `maildir` in account config as an alias for `folder_prefix`; neither refers to filesystem storage. Version 4 migration imports existing `path` files into `raw`, drops rows whose files are missing, copies IMAP identity from the old mapping table, rewrites paths to `db://email/<id>` and drops `email_imap_messages`.
+
+Alternatives:
+
+- Keep Maildir as the source of truth and synchronize DB metadata: produces the dual-write failures above and makes deletion/interruption unsafe.
+- Store raw messages in a separate content database: more files to back up and cross-database transactions for no benefit at personal mailbox scale.
+- Keep Maildir-compatible export as a storage target: instead, `email export --format eml|mbox` writes files on demand.
+
+Consequences: One database is the single source of truth and single backup unit; interrupted sync and deletion are consistent. Database size grows with raw mail (about the size of the mailbox). Schema version moves to 4; migration preserves readable legacy files and drops orphan rows. Maildir-only commands and flags (`email mkdir`, `links`, filesystem move) are removed; `email add` imports `.eml` files and `email export` writes eml/mbox/text formats on demand. `email index` becomes a reparse of stored blobs.
+
+## D11. CLI export to common formats with batch file/directory output
+
+Context: Stored phone messages and emails need to leave phi as ordinary files for sharing, archiving and scripts, not only stdout tables. A single message export should write one file; a query export should handle a batch without shell loops.
+
+Decision: Add `phi email export [ID|QUERY]...` with formats `txt`, `md`, `html`, `json`, `jsonl`, `eml`, `mbox` and `-o/--output`/`--split`; a file path writes a combined result, a directory (existing or ending `/`) or `--split` writes one `<id>-<slug>.<ext>` file per message, and stdout is the default. Add `--output FILE` plus `md`/`txt` formats to `phi messages`, `--output` to `email find`/`view`/`cfind`/`config`, and infer format from file extension when not explicitly specified. Keep secrets redacted in config export and never include raw mail in JSON (raw bytes are only for `eml`/`mbox`).
+
+Alternatives:
+
+- Shell redirection only: cannot batch into per-message files or infer common formats; binary `eml` output is awkward in a TTY.
+- Always zip/tar batches: requires archive support and hides per-message files from normal tools.
+
+Consequences: One consistent `--output`/format convention across data commands; output writes create parent directories and report `wrote <path>` unless `--quiet`; phone/message and email exports are covered by CLI integration tests.

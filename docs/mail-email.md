@@ -1,48 +1,72 @@
 # Email indexing
 
-`apps/mail/src/email/` indexes Maildir email into the same SQLite database as phone messages and exposes a CLI with the same command surface as `mu` (`init`, `index`, `find`, `view`, `extract`, `mkdir`, `add`, `remove`, `move`, `labels`, `cfind`, `info`, `verify`) plus `sync` for configured IMAP accounts. `apps/mail/src/imap/` is phi's own IMAP client and sync loop; no external sync binary is required (D7, D8, D9). Xapian is replaced by SQLite FTS5 with the trigram tokenizer.
+`apps/mail/src/email/` stores email in SQLite: every message keeps its raw RFC 822 bytes in `email_messages.raw` alongside parsed fields, parts metadata, labels, contacts, threads and FTS5 index rows in the same `phi.db`. There is no Maildir storage or filesystem source of truth (D10). `apps/mail/src/imap/` is phi's built-in IMAP client that writes directly into SQLite (D9). `phi email` exposes the mu-style query and operations.
 
 ## Workflow
 
 ```mermaid
 flowchart LR
-    init["phi email init"] --> index["phi email index"]
+    init["phi email init"] --> store[("SQLite email_* tables + raw BLOBs + FTS5")]
     imap["IMAP account (phi.toml)"] --> sync["phi email sync / daemon poll"]
-    sync --> maildir["Maildir account/folder"]
-    maildir --> index
-    index --> store[("SQLite email_* tables + FTS5")]
-    store --> find["phi email find"]
-    store --> view["view / extract / verify"]
+    add["phi email add FILE"] --> store
+    sync --> store
+    store --> find["find / view / export / extract / verify"]
     store --> labels["labels"]
     store --> contacts["cfind"]
-    move["move / add / remove"] --> store
+    move["move / remove"] --> store
 ```
 
-All commands use the same `phi.toml` as the mail daemon. `email` commands load the config with `resolveSecrets: false`, so missing webhook tokens do not block local email work; `email sync` uses `resolveSecrets: "accounts"` to resolve only IMAP account passwords. The mail daemon does not need to be running for CLI commands, but `phi up` also polls enabled `[mail.accounts.<name>]` entries in the background.
+`email` commands load `phi.toml` with `resolveSecrets: false` so missing webhook tokens do not block local work. `email sync` uses `resolveSecrets: "accounts"` to resolve only IMAP account passwords. `email init` sets address filters and parser settings; it does not create or require a Maildir directory.
 
 ## Commands
 
 | Command | Behavior |
 | --- | --- |
-| `phi email init` | Create or update the singleton email settings: `--maildir PATH` (default `$MAILDIR` or `~/Maildir`), repeatable `--personal-address ADDR`/`--my-address`, repeatable `--ignored-address REGEX`, `--max-message-size N`, `--batch-size N`, `--support-ngrams`, `--enable-extractors`. `--reinit` clears indexed email rows but keeps settings. |
-| `phi email index` | Walk Maildirs under the configured root, skip `.noindex` directories and `tmp`, parse new/changed files, remove rows for deleted files. Flags: `--lazy-check`, `--nocleanup`, `--reindex`, `--quiet`. Prints `indexed N, updated N, unchanged N, removed N, skipped N`. |
-| `phi email sync [ACCOUNT]` | Connect to configured IMAP accounts (all enabled unless `ACCOUNT` names one), fetch new messages into Maildir, reconcile flags and index changes. `--full` resets folder state and refetches from UID 1; `--quiet` suppresses summary lines. Exits non-zero if any account or folder reports an error. |
-| `phi email find [QUERY...]` | Parse a mu query and return matching messages. Flags: `-f/--fields CHARS` (default `d f s`), `-s/--sortfield FIELD`, `-z/--reverse`, `-n/--maxnum N`, `--summary-len N`, `-o/--format plain|links|xml|sexp|json|json2`, `-t/--threads`, `-r/--include-related`, `-u/--skip-dups`, `--after T`, `--exec CMD`, `--analyze`, `-b/--bookmark NAME`. `--format links` requires `--linksdir DIR` and creates symlinks; `--clearlinks` refreshes a links Maildir. |
-| `phi email view [FILE...]` | Render files or stdin as `plain` (default), `html` or `sexp`; `--summary-len N` limits body lines, `--decrypt` decrypts first. |
-| `phi email extract [FILE] [PATTERN]` | List MIME parts for the message (or stdin). `-a/--save-attachments`, `--save-all`, `--parts LIST`, `--target-dir DIR`, `--overwrite`, `--uncooked`, `--play` save or open parts. A bare pattern filters parts. |
-| `phi email mkdir [--mode MODE] DIR...` | Create Maildir directories with `cur`, `new` and `tmp` subdirectories. |
-| `phi email add FILE...` | Index specific Maildir message files without a full scan. |
-| `phi email remove FILE...` | Remove specific files from the email store. |
-| `phi email move SRC [TARGET]` | Move a message to another Maildir or change its flags. `--flags` accepts absolute Maildir flags (`SF`) or relative changes (`+S-D`); `--change-name`, `--update-dups`, `-n/--dry-run`. File and database are updated together. |
-| `phi email labels update QUERY --labels +foo,-bar` | Add or remove labels on matching messages; `clear QUERY` removes all labels; `list` prints label names (or `--verbose` name/count); `export [FILE]` writes mu's label export format; `import FILE` reads it; `dry-run`, `quiet`. |
-| `phi email cfind [PATTERN]` | Search indexed contacts. `-o/--format plain|mutt-alias|mutt-ab|wl|org-contact|bbdb|csv|json`, `-p/--personal`, `--after EPOCH`, `-n/--maxnum N`. |
-| `phi email info [TOPIC]` | `mu` (version), `store` (settings and counts), `fields` (query fields) or `maildirs` (indexed folders). |
-| `phi email verify [FILE...]` | Verify PGP/MIME signatures with `gpg`; `--decrypt`, `-r/--auto-retrieve`, `--verbose`, `--quiet`. Exits non-zero on failure or missing `gpg`. |
+| `phi email init` | Initialize or update the email settings: repeatable `--personal-address`/`--my-address`, repeatable `--ignored-address`, `--max-message-size N`, `--batch-size N`, `--support-ngrams`, `--enable-extractors`. `--reinit` clears stored email rows and sync state, keeping settings. |
+| `phi email index` | Reparse every stored raw message and rebuild search fields, MIME parts, thread ids and contacts. Flags: `--quiet`. |
+| `phi email sync [ACCOUNT]` | Connect to all enabled `[mail.accounts.<name>]` entries or one account, store new raw messages directly in SQLite, update flags and rebuild contacts. `--full` deletes that account/folder's stored messages and refetches from UID 1; `--quiet` suppresses summaries and progress. |
+| `phi email find [QUERY...]` | Parse a mu query and print matching messages. `-f/--fields CHARS` (default `d f s`), `-s/--sortfield FIELD`, `-z/--reverse`, `-n/--maxnum N`, `--summary-len N`, `-o/--format plain|txt|md|xml|sexp|json|json2|jsonl`, `--output FILE`, `-t/--threads`, `-r/--include-related`, `-u/--skip-dups`, `--after T`, `--exec CMD`, `--analyze`, `-b/--bookmark NAME`. Field `l` (`path`) prints the `db://email/<id>` reference accepted by `view`/`export`/`extract`/`move`/`verify`. |
+| `phi email view [REF...]` | Render stored messages by id or `db://email/<id>`, `.eml` files, or stdin as `plain`/`txt` (default), `html` or `sexp`; `--summary-len N`, `--decrypt`, `--output FILE`. |
+| `phi email export [ID\|QUERY]...` | Export one stored message or a batch matching a query. `-f/--format txt|md|html|json|jsonl|eml|mbox` (inferred from output extension, default `txt`), `-o/--output PATH` (file, directory ending `/`, or `-`), `--split` (one file per message in a directory), `-n/--maxnum N`, `-z/--reverse`, `--quiet`. |
+| `phi email extract [OPTIONS] [REF] [PATTERN]` | List MIME parts from a stored message or file, or save with `-a/--save-attachments`, `--save-all`, `--parts LIST`, `--target-dir DIR`, `--overwrite`, `--uncooked`, `--play`, `--matches`. |
+| `phi email add FILE...` | Import `.eml` files into SQLite under the logical folder `/imported`. |
+| `phi email remove ID...` | Delete stored messages by numeric id or `db://email/<id>` (labels/parts cascade); rebuild contacts. |
+| `phi email move ID [FOLDER]` | Update a message's logical folder and/or flags in SQLite. `--flags` accepts absolute letters (`SF`) or relative changes (`+S-D`); `--update-dups`, `-n/--dry-run`. Prints `db://email/<id> folder=... flags=...`. |
+| `phi email labels update QUERY --labels +foo,-bar` | Add/remove labels on matching messages; `clear QUERY`; `list [--verbose]`; `export [FILE]`; `import FILE`; `dry-run`, `quiet`. Export blocks contain `path:`, `message-id:`, `labels:`. |
+| `phi email cfind [PATTERN]` | Search contacts cached from stored messages. `-o/--format plain|mutt-alias|mutt-ab|wl|org-contact|bbdb|csv|json`, `--output FILE`, `-p/--personal`, `--after EPOCH`, `-n/--maxnum N`. |
+| `phi email info [TOPIC]` | `mu`, `store` (settings/counts, no maildir path), `fields`, `maildirs` or `folders` (logical folder counts). |
+| `phi email verify [REF...]` | Verify PGP/MIME signed messages/files with `gpg`; `--decrypt`, `-r/--auto-retrieve`, `--verbose`, `--quiet`; non-zero on failure or missing `gpg`. |
 
+Maildir-only commands `email mkdir`, `--format links/--linksdir/--clearlinks` and filesystem move semantics are removed.
+
+## Export
+
+`phi email export` is the batch and single-message export path:
+
+```bash
+bun run phi -- email export 42 --format md --output message.md
+bun run phi -- email export db://email/42 --format eml --output message.eml
+bun run phi -- email export "from:alice subject:invoice" --format json --output invoices.json
+bun run phi -- email export "from:alice" --format eml --output ./exported/
+bun run phi -- email export "maildir:/imported" --format mbox --output all.mbox
+```
+
+- Single message: any of `txt`, `md`, `html`, `json`, `eml`, `mbox`.
+- Multiple messages to one file/stdout: `json` array, `jsonl` lines, `mbox`, or combined `txt`/`md`/`html` separated by rules; `eml` requires a directory or `--format mbox`.
+- `--output DIR/` (or existing directory) or `--split` writes one file per message named `<padded-id>-<subject-slug>.<ext>`.
+- Other data exports: `phi messages [QUERY] --format json|csv|md|txt|table --output FILE`, `phi email find ... --output FILE`, `phi email view REF --output FILE`, `phi email cfind ... --output FILE`, `phi email labels export FILE`, `phi config [--json] --output FILE`.
+
+## Query language
+
+Bare terms search `subject`, sender/recipient headers, `body` and embedded PDF text (`embed`). Prefix `field:` narrows a term; quoted values keep spaces; `/pattern/` is case-insensitive regex; `..` ranges match numeric/date/size fields; terms combine with implicit AND, `OR`, `NOT`/`-` and parentheses; `flag:` accepts names or short letters.
+
+Fields: `bcc`/`h`, `body`/`b`, `cc`/`c`, `changed`/`k`, `date`/`d`, `embed`/`e`, `file`/`j`, `flags`/`flag`/`g`, `from`/`f`, `language`/`lang`/`a`, `maildir`/`m` (logical folder path), `list`/`v`, `message-id`/`msgid`/`i`, `mime`/`mime-type`/`y`, `path`/`l` (`db://email/<id>`), `priority`/`prio`/`p`, `references`/`ref`/`r`, `size`/`z`, `subject`/`s`, `tags`/`tag`/`x`, `thread`/`w`, `to`/`t`, `labels`/`label`/`q`.
+
+Threads are computed from `Message-Id`, `References` and `In-Reply-To`; `find --threads` groups plain output, `--include-related` widens a match to its thread.
 
 ## IMAP sync
 
-Enable Gmail or any IMAP4rev1 server by adding an account to `phi.toml`:
+Configure accounts in `phi.toml`:
 
 ```toml
 [mail.accounts.gmail]
@@ -50,70 +74,49 @@ host = "imap.gmail.com"
 # port = 993
 # tls = true
 username = "you@gmail.com"
-password_env = "PHI_GMAIL_APP_PASSWORD" # or password_file = "gmail.pass"
-maildir = "gmail"                      # relative to the email maildir root
+password_env = "PHI_GMAIL_APP_PASSWORD" # or password_file = "gmail.pass" (0600)
+folder_prefix = "gmail"                # logical folder prefix, default account name
 folders = ["INBOX"]                    # default ["INBOX"]
 poll_interval_seconds = 60             # daemon poll interval, 5..86400
 ```
 
-`password_env` and `password_file` are mutually exclusive; secret files resolve relative to the config directory and should be mode `0600`. `maildir` must stay inside the configured email maildir root; folder names with `/` map to directories with `.` (for example `[Gmail]/All Mail` becomes `[Gmail].All Mail`). Multiple folders are supported; start with `INBOX` because Gmail exposes labels and `[Gmail]/All Mail` as folders with duplicate copies of the same message.
+`maildir` is accepted as a legacy alias for `folder_prefix`; it is a logical label prefix, not a filesystem directory. `password_env` and `password_file` are mutually exclusive and secret files resolve relative to the config directory. Gmail requires IMAP enabled, 2-Step Verification and an App Password (16 characters without spaces); OAuth2/XOAUTH2 is not implemented.
 
 Gmail setup:
 
-1. Enable IMAP in Gmail settings (Forwarding and POP/IMAP) and turn on 2-Step Verification.
-2. Create an App Password under Google Account security. Use the 16 characters without spaces if login fails.
-3. Export the password without passing it on the command line:
-   ```bash
-   export PHI_GMAIL_APP_PASSWORD='abcdefghijklmnop'
-   ```
-   Or write it to a `0600` file and use `password_file`.
-4. Initialize the email store and pull the first batch:
-   ```bash
-   bun run phi -- email init --maildir ~/Maildir --personal-address you@gmail.com
-   bun run phi -- email sync gmail
-   bun run phi -- email find "from:alice" --format plain
-   ```
-
-`email sync` works without a running daemon. With `phi up`, the mail daemon starts one poll loop per enabled account using `poll_interval_seconds`; logs record folder fetch counts and errors. `/health` and `phi status` stay unchanged; the email store must be initialized first.
+```bash
+printf '%s' 'your16charapppassword' > ~/.config/phi/gmail.pass
+chmod 600 ~/.config/phi/gmail.pass
+bun run phi -- email init --personal-address you@gmail.com
+bun run phi -- email sync gmail
+bun run phi -- email find "maildir:/gmail/INBOX" -z -n 10
+```
 
 Sync behavior:
 
-- The client connects with implicit TLS (default port 993; `tls = false` is for local test servers), authenticates with `LOGIN`, selects each folder, and records `UIDVALIDITY`, `UIDNEXT` and `last_uid` in `email_imap_folders`.
-- New messages are fetched with `UID FETCH <start>:* (UID FLAGS INTERNALDATE BODY.PEEK[])`; `BODY.PEEK[]` does not mark messages read on the server. Raw messages are written atomically through `tmp` into `<maildir>/<account>/<folder>/cur` as `imap-<uid>:2,<flags>` and then indexed by the existing Maildir indexer.
-- Each sync also fetches `UID FLAGS` for the folder; flag changes rename the Maildir file and update the indexed row path, flags and mapping while preserving labels.
-- A changed `UIDVALIDITY` (or `--full`) deletes tracked local copies and indexed rows for that folder, resets `last_uid`, and refetches from UID 1.
-- The sync is one-way (server to local). Local `email move`/flag edits are not pushed to the server, remote expunges are not deleted locally yet, and OAuth2/XOAUTH2 is not implemented; Gmail uses an app password. `IDLE` push, QRESYNC/CONDSTORE and Gmail label sync are future work.
-- Connection/login/folder errors are reported per account/folder without stopping the daemon; the CLI exits `1` when any error occurred. Passwords are never logged.
-
-## Query language
-
-Bare terms search `subject`, sender/recipient headers, `body` and `embed` (attachment/PDF text). Prefix `field:` narrows a term; quoted values keep spaces; `/pattern/` is a case-insensitive regular expression; `..` ranges match numeric, date or size fields; terms combine with implicit AND, `OR` and `NOT`/`-` and parentheses; `flag:` accepts flag names or short letters.
-
-Fields: `bcc`/`h`, `body`/`b`, `cc`/`c`, `changed`/`k`, `date`/`d`, `embed`/`e`, `file`/`j`, `flags`/`flag`/`g`, `from`/`f`, `language`/`lang`/`a`, `maildir`/`m`, `list`/`v`, `message-id`/`msgid`/`i`, `mime`/`mime-type`/`y`, `path`/`l`, `priority`/`prio`/`p`, `references`/`ref`/`r`, `size`/`z`, `subject`/`s`, `tags`/`tag`/`x`, `thread`/`w`, `to`/`t`, `labels`/`label`/`q`.
-
-Messages are threaded by `Message-Id`, `References` and `In-Reply-To` during indexing. `find --threads` groups plain output by thread; `--include-related` widens matches to every message in a matching thread (D7).
+- `GET`/`SELECT` each folder; fetch `UID FETCH 1:* (UID FLAGS)` metadata, compare against existing IMAP rows in `email_messages`, and fetch only missing UIDs with `BODY.PEEK[]` in batches (default 50). `BODY.PEEK[]` does not mark messages read.
+- Each batch parses raw messages and inserts raw BLOBs + parsed fields + parts in one SQLite transaction, then updates `email_imap_folders` state and progress. Because rows and raw data are committed together, an interrupted sync resumes by fetching only missing UIDs on the next run.
+- Flag changes update `maildir_flags`/`ctime_ms` directly in SQLite; no files are renamed, and labels/row ids are preserved.
+- A changed `UIDVALIDITY` (or `--full`) deletes that account/folder's stored rows and refetches them. Remote expunges are not deleted locally, local flag/move changes are not pushed, and IMAP is polled (no `IDLE`/QRESYNC).
+- `phi email sync` works without the daemon; `phi up` starts one poll loop per enabled account using `poll_interval_seconds`. `/health` and `phi status` remain unchanged. Errors are reported per folder/account; passwords are never logged.
 
 ## Storage
 
-Email rows share `phi.db` (schema version 3) alongside phone tables:
+Email data shares `phi.db` (schema version 4) with phone tables:
 
-- `email_settings`: singleton row (`id = 1`) with maildir root, personal/ignored address lists, max message size, batch size, ngram and extractor flags.
-- `email_messages`: one row per indexed file (unique `path`), including headers, body, `embed`, attachment summary, flags, content hash, file size/mtime/ctime, thread id, and personality/list/attachment booleans.
-- `email_parts`: MIME parts per message (`part_index`, `mime_type`, `filename`, `content_id`, `disposition`, `is_attachment`, `size`).
-- `email_contacts`: cached sender/recipient contacts (name, email, personal flag, last seen, counts).
-- `email_labels` and `email_message_labels`: labels stored outside the Maildir files, applied by query.
-- `email_folders`: indexed Maildir folders with message counts and last index time.
-- `email_fts`: external-content FTS5 table (`subject`, `from_text`, `to_text`, `cc_text`, `bcc_text`, `body`, `embed`) with trigram tokenizer and triggers.
+- `email_settings`: singleton row (`id = 1`) with personal/ignored address lists, max message size, batch size, ngram/extractor flags. The legacy `maildir` column is unused.
+- `email_messages`: raw RFC 822 `raw BLOB`, parsed headers/body/embed/attachment summary, `content_hash`, `raw_size`, flags (`maildir_flags` letters, `is_new`, signed/encrypted/list/personal/calendar), logical folder (`maildir` column, e.g. `/gmail/INBOX`), synthetic `path` (`db://email/<id>`), `source` (`local`/`file`/`imap`), IMAP identity columns (`imap_account`, `imap_folder`, `imap_uid_validity`, `imap_uid`) with a partial unique index for sync upserts.
+- `email_parts`: MIME part metadata per message (`part_index`, `mime_type`, `filename`, `content_id`, `disposition`, `is_attachment`, `size`). Attachment bytes remain in `email_messages.raw` and are parsed on `view`/`extract`.
+- `email_contacts`, `email_labels`, `email_message_labels`: contact cache and database-backed labels.
 - `email_imap_folders`: per-account/folder sync state (`uid_validity`, `uid_next`, `last_uid`, `last_sync_at`, `last_error`).
-- `email_imap_messages`: UID-to-file mapping per account/folder/UIDVALIDITY with current Maildir flag letters; used for incremental fetch and flag renames.
+- `email_fts`: external-content FTS5 table (`subject`, `from_text`, `to_text`, `cc_text`, `bcc_text`, `body`, `embed`, `attachments_text`) with trigram tokenizer and triggers.
 
-`email_parts` attachment predicates back `file:` and `mime:`. Labels are intentionally not written into Maildir filenames, mirroring mu's database-backed labels.
+Schema version 4 migration from version 3 reads existing `email_messages.path` files into `raw`, drops rows whose files are missing, copies IMAP identity from the old `email_imap_messages` table, rewrites paths to `db://email/<id>`, and drops `email_imap_messages`. Maildir files can then be deleted; nothing reads them anymore.
 
 ## Compatibility notes
 
-- `server`, `scm` and `script` mu subcommands are not replicated: they exist for mu4e/Guile integration and phi has no mu4e server; `phi email find --format sexp` covers structured output.
-- Xapian-specific index options (`--support-ngrams`) are stored as settings; SQLite FTS5 trigram handles substring and CJK search directly.
-- Attachment text extraction (`--enable-extractors`) runs optional `pdftotext - -` on PDF attachments and stores the result in `embed`; when `pdftotext` is unavailable the message still indexes without embedded text.
-- `phi email verify` needs a `gpg` binary on `PATH`; when missing it reports `gpg is not installed or not on PATH`.
+- `server`, `scm` and `script` mu subcommands are intentionally not replicated; no external sync binary or IMAP library is used.
+- Xapian-specific options are stored as settings; SQLite FTS5 trigram handles substring and CJK search.
+- `--enable-extractors` runs optional `pdftotext - -` on PDF attachments and stores text in `embed`.
+- `phi email verify` needs `gpg`; missing `gpg` reports `gpg is not installed or not on PATH`.
 - Raw SQL is not exposed through `phi`; use `phi email find`, `phi messages`, the REST API, or open the database path printed by `phi config` directly with `sqlite3`.
-- `isync`/`mbsync` is not required for IMAP accounts; `email sync` and the daemon poll loop use the built-in client. Local maildirs populated by other tools still work with `phi email index`.

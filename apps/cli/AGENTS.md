@@ -10,8 +10,9 @@ Read `docs/architecture.md` (Deployment, Modules, Flows, Failure handling), reco
 - src/help.ts: grouped help text, per-command usage/flags/examples and TTY-aware ANSI styling.
 - src/format.ts: shared ANSI color helpers and table/CSV/JSON formatters.
 - src/config-view.ts: `phi config` pretty-printer/JSON view (database path included, secrets redacted).
+- src/export.ts and src/email-export.ts: shared `--output` writer, format inference, markdown tables, email txt/md/html/json/jsonl/eml/mbox single and batch export.
 - src/messages.ts: `phi messages` option parsing and read-only phone query output.
-- src/email-cli.ts: `phi email <init|index|sync|find|view|extract|mkdir|add|remove|move|labels|cfind|info|verify>` argument parsing over `@phi/mail`; `sync` loads config with `resolveSecrets: "accounts"`.
+- src/email-cli.ts: `phi email <init|index|sync|find|view|export|extract|add|remove|move|labels|cfind|info|verify>` argument parsing over `@phi/mail`; `sync` loads config with `resolveSecrets: "accounts"`.
 - src/supervisor.ts: spawn detached mail daemon, health polling, pid/log handling and stop logic.
 
 ## Rules
@@ -20,6 +21,7 @@ Read `docs/architecture.md` (Deployment, Modules, Flows, Failure handling), reco
 - `up` loads and validates the whole config and waits for `/health` before reporting success; startup failure kills the child, removes the pid file and prints the log tail (D5).
 - `start` and `stop` are idempotent, clean stale pid files, and refuse to signal a pid whose `/proc/<pid>/cmdline` is not a phi mail process (D2).
 - `phi messages` opens SQLite read-only and prints table, JSON or CSV from typed filters; there is no raw SQL subcommand. `phi config` prints the effective config including database path with secrets redacted; `--json` is for scripts (D3, D8).
-- `phi email` commands call `@phi/mail` operations, load config with `resolveSecrets: false`, and work with the mail daemon stopped.
+- `phi email` commands call `@phi/mail` operations on the single SQLite email store (raw blobs + metadata; no Maildir), load config with `resolveSecrets: false`, and work with the mail daemon stopped.
+- Data commands support `--output FILE` and common formats (`messages`: table/json/csv/md/txt; `email export`: txt/md/html/json/jsonl/eml/mbox; `find`/`view`/`cfind`/`config`: `--output`); batch email export writes one file per message for directory/`--split` output.
 - `phi status` reads local state only and makes no network calls.
 - Help groups commands (Services, Messages, Email, Config); ANSI colors appear only when the destination stream is a TTY and `NO_COLOR` is unset. Keep help text and option parsers in sync.

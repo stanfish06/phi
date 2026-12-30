@@ -25,7 +25,7 @@ Directories are created with mode `0700`, data and state files with `0600`. Test
 - `services.mail.listen` defaults to `127.0.0.1:8787`. Any non-loopback host requires `services.mail.auth_token_env` or `services.mail.auth_token_file`.
 - Phone line `country` must be a libphonenumber-js supported ISO code; `phone_number` must be a valid E.164 number.
 - `loadConfig({resolveSecrets})` accepts `true` (all secrets), `false` (none) or `"accounts"` (IMAP account passwords only, used by `phi email sync`). CLI `email`/`messages`/`config` commands use `false` so local inspection works without secret env vars, while `phi up` and the daemon resolve every secret; non-loopback auth enforcement runs only when all secrets are resolved.
-- Email indexing settings (maildir, personal/ignored addresses) live in the database via `phi email init`, not in `phi.toml`.
+- Email settings (personal/ignored addresses, parser limits) live in SQLite via `phi email init`; there is no `--maildir` root and email data is stored only in the database (D10).
 - Adding an option means changing the schema in `packages/shared/src/config.ts`, consuming it in the owning module, updating this example and the Contracts table in `docs/architecture.md`.
 
 ## Example
@@ -55,7 +55,7 @@ host = "imap.gmail.com"
 # tls = true
 username = "you@gmail.com"
 password_env = "PHI_GMAIL_APP_PASSWORD" # or password_file = "gmail.pass"
-maildir = "gmail"                      # relative to email maildir root
+folder_prefix = "gmail"                # logical folder prefix; default account name
 folders = ["INBOX"]                    # default ["INBOX"]
 poll_interval_seconds = 60             # 5..86400
 # enabled = true
@@ -65,7 +65,7 @@ poll_interval_seconds = 60             # 5..86400
 
 - `[services.mail]`: `enabled` (default true), `listen`, optional `auth_token_env`/`auth_token_file`.
 - `[mail.sources.<name>]`: one phone line per table; `type` is optional and defaults to `webhook`, with `country`, `phone_number`, `token_env`/`token_file`, optional `device_id`, `sim_slot`, `carrier`, `enabled` (default true). Disabled sources are skipped at load and do not require a token. Device/provider is chosen by whatever gateway posts to `/api/hooks/sms/<name>`.
-- `[mail.accounts.<name>]`: one IMAP account per table; `host`, `username`, `password_env`/`password_file` (one required), optional `type = "imap"`, `port` (default 993), `tls` (default true), `maildir` (relative subdir, default account name), `folders` (default `["INBOX"]`), `poll_interval_seconds` (default 60, 5..86400), `enabled` (default true). `maildir` cannot be absolute, start with `~` or contain `..`. Disabled accounts are skipped.
+- `[mail.accounts.<name>]`: one IMAP account per table; `host`, `username`, `password_env`/`password_file` (one required), optional `type = "imap"`, `port` (default 993), `tls` (default true), `folder_prefix` (logical folder label prefix, default account name; legacy `maildir` accepted as alias), `folders` (default `["INBOX"]`), `poll_interval_seconds` (default 60, 5..86400), `enabled` (default true). `folder_prefix` must be a relative segment without `..`. Disabled accounts are skipped.
 
 ## CLI commands
 
@@ -78,10 +78,11 @@ bun run phi -- logs [--lines 50]
 bun run phi -- down
 bun run phi -- messages "verification code" [--source NAME] [--country CC] [--limit 50] [--format table|json|csv]
 bun run phi -- config [--json]
-bun run phi -- email init --maildir ~/Maildir --personal-address me@example.com
+bun run phi -- email init --personal-address me@example.com
 bun run phi -- email index
 bun run phi -- email sync [ACCOUNT] [--full] [--quiet]
-bun run phi -- email find "from:alice" [--format plain|json|json2|...]
+bun run phi -- email find "from:alice" [--format plain|md|json|json2|...]
+bun run phi -- email export "from:alice" [--format txt|md|json|eml|mbox] [--output PATH]
 bun run phi -- --help              # grouped help; phi email find --help for one command
 ```
 
