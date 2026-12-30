@@ -22,6 +22,7 @@ const GROUPS: Array<{ title: string; commands: Row[] }> = [
     commands: [
       ["email init", "Initialize the email store and Maildir root"],
       ["email index", "Scan Maildirs and index messages"],
+      ["email sync [ACCOUNT]", "Pull configured IMAP accounts into Maildirs and index"],
       ["email find [QUERY]", "Search email with the mu query language"],
       ["email view [FILE...]", "Render message files or stdin"],
       ["email extract [FILE]", "List or save MIME parts and attachments"],
@@ -113,6 +114,16 @@ const HELP: Record<string, CommandHelp> = {
       ["--quiet", "Suppress the summary line"],
     ],
     examples: ["email index", "email index --reindex"],
+  },
+  "email sync": {
+    usage: "[ACCOUNT] [--full] [--quiet]",
+    description:
+      "Connect to configured [mail.accounts.<name>] IMAP servers, fetch new messages into Maildir and index changes. Runs without the mail daemon; the daemon polls enabled accounts too.",
+    flags: [
+      ["--full", "Reset folder state and refetch from UID 1"],
+      ["--quiet", "Suppress summary lines"],
+    ],
+    examples: ["email sync gmail", "email sync --full"],
   },
   "email find": {
     usage: "[OPTIONS] [QUERY...]",

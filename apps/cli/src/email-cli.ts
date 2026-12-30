@@ -29,6 +29,7 @@ import {
   removeEmailFiles,
   resolveField,
   updateLabels,
+  syncImapAccounts,
   verifyEmailBuffer,
   viewEmailBuffer,
   FIELD_BY_SHORT,
@@ -116,11 +117,14 @@ function intValue(args: ParsedCommandArgs, key: string, label?: string): number 
   return Number(raw);
 }
 
-function openMailConfig(configPath: string | undefined): {
+function openMailConfig(
+  configPath: string | undefined,
+  resolveSecrets: boolean | "accounts" = false,
+): {
   config: PhiConfig;
   db: ReturnType<typeof openDatabase>;
 } {
-  const config = loadConfig({ configPath, resolveSecrets: false });
+  const config = loadConfig({ configPath, resolveSecrets });
   const db = openDatabase(config.mail.databasePath);
   return { config, db };
 }
@@ -747,6 +751,46 @@ async function cmdIndex(argv: string[], configPath: string | undefined): Promise
   }
 }
 
+async function cmdSync(argv: string[], configPath: string | undefined): Promise<number> {
+  const parsed = parseOptions(argv, [
+    { names: ["--full"], key: "full", arg: "none" },
+    { names: ["--quiet"], key: "quiet", arg: "none" },
+  ]);
+  if (parsed.rest.length > 1)
+    throw new CliError("usage: phi email sync [ACCOUNT] [--full] [--quiet]");
+  const accountName = parsed.rest[0];
+  const { config, db } = openMailConfig(configPath, "accounts");
+  try {
+    const configured = config.mail.accounts.filter(
+      (account) => !accountName || account.name === accountName,
+    );
+    if (configured.length === 0) {
+      if (accountName) throw new CliError(`unknown IMAP account: ${accountName}`);
+      throw new CliError("no IMAP accounts configured in phi.toml");
+    }
+    const result = await syncImapAccounts(db, configured, { full: Boolean(parsed.values.full) });
+    if (!parsed.values.quiet) {
+      for (const folder of result.folders) {
+        console.log(
+          `synced ${folder.account}/${folder.folder}: fetched ${folder.fetched}, flags ${folder.flagsUpdated}, last_uid ${folder.lastUid} (uidvalidity ${folder.uidValidity})`,
+        );
+      }
+      if (result.index) {
+        console.log(
+          `email index: indexed ${result.index.indexed}, updated ${result.index.updated}, unchanged ${result.index.unchanged}, removed ${result.index.removed}, skipped ${result.index.skipped}`,
+        );
+      }
+    }
+    if (result.errors.length > 0) {
+      for (const error of result.errors) process.stderr.write(`phi email: ${error}\n`);
+      return 1;
+    }
+    return 0;
+  } finally {
+    db.close();
+  }
+}
+
 async function cmdMkdir(argv: string[]): Promise<number> {
   const parsed = parseOptions(argv, [{ names: ["--mode"], key: "mode", arg: "required" }]);
   if (parsed.rest.length === 0) throw new CliError("usage: phi email mkdir [--mode MODE] DIR...");
@@ -823,6 +867,8 @@ export async function runEmailCommand(
         return await cmdInit(rest, configPath);
       case "index":
         return await cmdIndex(rest, configPath);
+      case "sync":
+        return await cmdSync(rest, configPath);
       case "find":
         return await cmdFind(rest, configPath);
       case "view":
@@ -847,7 +893,7 @@ export async function runEmailCommand(
         return await cmdVerify(rest, configPath);
       default:
         throw new CliError(
-          "usage: phi email <init|index|find|view|extract|mkdir|add|remove|move|labels|cfind|info|verify> ...",
+          "usage: phi email <init|index|sync|find|view|extract|mkdir|add|remove|move|labels|cfind|info|verify> ...",
         );
     }
   } catch (error) {

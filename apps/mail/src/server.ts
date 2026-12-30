@@ -1,6 +1,8 @@
 import type { Database } from "bun:sqlite";
 import type { ErrorResponse, MessageListQuery, MessageListResponse, PhiConfig } from "@phi/shared";
 import { PayloadError, extractRequestToken, parseWebhookPayload, tokensEqual } from "./adapters";
+import { getEmailSettings } from "./email/store";
+import { syncImapAccounts } from "./imap/sync";
 import { getMessage, insertMessage, listMessages, openDatabase, upsertLine } from "./store";
 
 export interface MailServerOptions {
@@ -190,13 +192,55 @@ export function startMailServer(config: PhiConfig, options: MailServerOptions = 
     url,
     database: config.mail.databasePath,
     sources: config.mail.sources.length,
+    accounts: config.mail.accounts.length,
   });
+
+  const syncStops: Array<() => void> = [];
+  for (const account of config.mail.accounts) {
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let active: AbortController | null = null;
+    const run = async () => {
+      if (stopped) return;
+      active = new AbortController();
+      try {
+        if (!getEmailSettings(db)) {
+          log("error", "imap sync skipped", {
+            account: account.name,
+            error: "email store not initialized",
+          });
+        } else {
+          await syncImapAccounts(db, [account], {
+            signal: active.signal,
+            logger: (event) =>
+              log(event.level, event.msg, { account: account.name, ...event.fields }),
+          });
+        }
+      } catch (error) {
+        log("error", "imap sync failed", { account: account.name, error: errorMessage(error) });
+      } finally {
+        active = null;
+        if (!stopped) {
+          timer = setTimeout(() => {
+            void run();
+          }, account.pollIntervalSeconds * 1000);
+        }
+      }
+    };
+    syncStops.push(() => {
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      active?.abort();
+    });
+    void run();
+  }
 
   return {
     server,
     db,
     url,
     stop: () => {
+      for (const stop of syncStops) stop();
       server.stop(true);
       db.close();
     },

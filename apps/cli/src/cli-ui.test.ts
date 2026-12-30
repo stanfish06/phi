@@ -53,6 +53,7 @@ describe("CLI formatting and help", () => {
     expect(plain).toContain("Database:");
     expect(plain).toContain("messages [QUERY]");
     expect(plain).toContain("email find [QUERY]");
+    expect(plain).toContain("email sync [ACCOUNT]");
     expect(plain).not.toContain("\x1b[");
 
     const colored = formatHelp([], 80, true);
