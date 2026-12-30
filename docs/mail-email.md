@@ -115,5 +115,5 @@ Email rows share `phi.db` (schema version 3) alongside phone tables:
 - Xapian-specific index options (`--support-ngrams`) are stored as settings; SQLite FTS5 trigram handles substring and CJK search directly.
 - Attachment text extraction (`--enable-extractors`) runs optional `pdftotext - -` on PDF attachments and stores the result in `embed`; when `pdftotext` is unavailable the message still indexes without embedded text.
 - `phi email verify` needs a `gpg` binary on `PATH`; when missing it reports `gpg is not installed or not on PATH`.
-- Raw SQL is not exposed through `phi`; use `phi email find`, `phi messages`, the REST API, or open the database printed by `phi db path` directly with `sqlite3`.
+- Raw SQL is not exposed through `phi`; use `phi email find`, `phi messages`, the REST API, or open the database path printed by `phi config` directly with `sqlite3`.
 - `isync`/`mbsync` is not required for IMAP accounts; `email sync` and the daemon poll loop use the built-in client. Local maildirs populated by other tools still work with `phi email index`.

@@ -1,0 +1,160 @@
+import { loadConfig, type PhiConfig } from "@phi/shared";
+import { colorEnabled, paint, type ColorStream } from "./format";
+
+export interface ConfigView {
+  configPath: string;
+  configExists: boolean;
+  services: {
+    mail: {
+      enabled: boolean;
+      listen: string;
+      authToken: string | null;
+    };
+  };
+  mail: {
+    databasePath: string;
+    sources: Array<{
+      name: string;
+      type: string;
+      country: string;
+      phoneNumber: string;
+      deviceId: string | null;
+      simSlot: number | null;
+      carrier: string | null;
+      token: string;
+    }>;
+    accounts: Array<{
+      name: string;
+      type: string;
+      host: string;
+      port: number;
+      tls: boolean;
+      username: string;
+      password: string;
+      maildir: string;
+      folders: string[];
+      pollIntervalSeconds: number;
+    }>;
+  };
+}
+
+export function configToView(config: PhiConfig): ConfigView {
+  return {
+    configPath: config.configPath,
+    configExists: config.configExists,
+    services: {
+      mail: {
+        enabled: config.mail.enabled,
+        listen: `${config.mail.listen.host}:${config.mail.listen.port}`,
+        authToken: config.mail.authTokenConfigured ? "[redacted]" : null,
+      },
+    },
+    mail: {
+      databasePath: config.mail.databasePath,
+      sources: config.mail.sources.map((source) => ({
+        name: source.name,
+        type: source.type,
+        country: source.country,
+        phoneNumber: source.phoneNumber,
+        deviceId: source.deviceId ?? null,
+        simSlot: source.simSlot ?? null,
+        carrier: source.carrier ?? null,
+        token: "[redacted]",
+      })),
+      accounts: config.mail.accounts.map((account) => ({
+        name: account.name,
+        type: account.type,
+        host: account.host,
+        port: account.port,
+        tls: account.tls,
+        username: account.username,
+        password: "[redacted]",
+        maildir: account.maildir,
+        folders: account.folders,
+        pollIntervalSeconds: account.pollIntervalSeconds,
+      })),
+    },
+  };
+}
+
+function formatValue(value: unknown): string {
+  if (value === null || value === undefined) return "(not set)";
+  if (Array.isArray(value)) return value.length > 0 ? value.join(", ") : "(none)";
+  return String(value);
+}
+
+export function formatConfig(config: PhiConfig, color = false): string {
+  const view = configToView(config);
+  const heading = (text: string) => (color ? paint("1;33", text) : text);
+  const key = (text: string) => (color ? paint("1;32", text) : text);
+  const dim = (text: string) => (color ? paint("2", text) : text);
+  const lines: string[] = [];
+  const pairs = (indent: string, rows: Array<[string, unknown]>) => {
+    const width = Math.max(...rows.map(([name]) => name.length), 0);
+    for (const [name, value] of rows) {
+      lines.push(`${indent}${key(name.padEnd(width))}  ${formatValue(value)}`);
+    }
+  };
+  const sourceLabel = view.configExists ? dim("exists") : dim("missing");
+  lines.push(`${heading("Config")} ${view.configPath} (${sourceLabel})`);
+  lines.push("", heading("Services:"));
+  pairs("  ", [
+    ["mail.enabled", view.services.mail.enabled],
+    ["mail.listen", view.services.mail.listen],
+    ["mail.auth_token", view.services.mail.authToken ?? "(not configured)"],
+  ]);
+  lines.push("", heading("Mail:"));
+  pairs("  ", [["database", view.mail.databasePath]]);
+  if (view.mail.sources.length === 0) {
+    lines.push(`  ${key("sources")}  ${dim("(none)")}`);
+  } else {
+    lines.push(`  ${key("sources")}:`);
+    for (const source of view.mail.sources) {
+      lines.push(`    ${key(source.name)}`);
+      pairs("      ", [
+        ["type", source.type],
+        ["country", source.country],
+        ["phone_number", source.phoneNumber],
+        ["device_id", source.deviceId],
+        ["sim_slot", source.simSlot],
+        ["carrier", source.carrier],
+        ["token", source.token],
+      ]);
+    }
+  }
+  if (view.mail.accounts.length === 0) {
+    lines.push(`  ${key("accounts")}  ${dim("(none)")}`);
+  } else {
+    lines.push(`  ${key("accounts")}:`);
+    for (const account of view.mail.accounts) {
+      lines.push(`    ${key(account.name)}`);
+      pairs("      ", [
+        ["type", account.type],
+        ["host", account.host],
+        ["port", account.port],
+        ["tls", account.tls],
+        ["username", account.username],
+        ["password", account.password],
+        ["maildir", account.maildir],
+        ["folders", account.folders],
+        ["poll_interval_seconds", account.pollIntervalSeconds],
+      ]);
+    }
+  }
+  return lines.join("\n");
+}
+
+export function runConfigCommand(argv: string[], configPath: string | undefined): number {
+  let json = false;
+  for (const arg of argv) {
+    if (arg === "--json") json = true;
+    else throw new Error(`unknown option: ${arg}`);
+  }
+  const config = loadConfig({ configPath, resolveSecrets: false });
+  if (json) {
+    console.log(JSON.stringify(configToView(config), null, 2));
+  } else {
+    console.log(formatConfig(config, colorEnabled(process.stdout as ColorStream)));
+  }
+  return 0;
+}

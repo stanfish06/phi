@@ -6,7 +6,7 @@ Each record states the context, the decision, the alternatives considered and th
 | --- | --- | --- |
 | D1 | Use TypeScript on Bun across the monorepo | A polyglot Go/Rust proxy CLI with Node services |
 | D2 | One phi CLI manages service and proxy daemons | Separate per-service CLIs or externally managed processes |
-| D3 | SQLite with FTS5 as the message store, structured CLI queries and `db path` | Postgres reached only through the REST API |
+| D3 | SQLite with FTS5 as the message store, structured CLI queries and config view | Postgres reached only through the REST API |
 | D4 | Proxy engines stay external binaries behind adapters | Implementing proxy protocols in-process |
 | D5 | Local-first declarative deployment with remote requirements documented | Container orchestration and cloud IaC from day one |
 | D6 | Phone messages arrive through token-authenticated per-line webhooks | Per-provider polling daemons and built-in GSM hardware control |
@@ -40,11 +40,11 @@ Alternatives:
 
 Consequences: One place records pids, logs and status. The CLI must handle stale pid files, idempotent starts and stops, and graceful stop timeouts. Remote deployments can wrap the same service processes in systemd units while keeping the same config and commands.
 
-## D3. SQLite with FTS5 as the message store, structured CLI queries and `db path`
+## D3. SQLite with FTS5 as the message store, structured CLI queries and config view
 
 Context: phi is local-first for a single user with a personal message volume. The CLI must query the message database directly, and the mail service must expose a REST API over the same data.
 
-Decision: Use a single SQLite database in WAL mode with phone and email tables and external-content FTS5 tables using the trigram tokenizer for substring and CJK search. `apps/mail` owns schema migrations and writes; the CLI calls its typed operations. `phi messages` and `phi email find` expose structured query commands and print table, JSON or CSV; raw SQL is left to `sqlite3` against the path printed by `phi db path`.
+Decision: Use a single SQLite database in WAL mode with phone and email tables and external-content FTS5 tables using the trigram tokenizer for substring and CJK search. `apps/mail` owns schema migrations and writes; the CLI calls its typed operations. `phi messages` and `phi email find` expose structured query commands and print table, JSON or CSV; raw SQL is left to `sqlite3` against the database path shown by `phi config`.
 
 Alternatives:
 
@@ -112,7 +112,7 @@ Consequences: One SQLite file holds phone and email data, backup stays a file co
 
 Context: A flat help screen mixed lifecycle, phone and email commands, and `phi db query` only forwarded raw SQL, duplicating `sqlite3` while hiding the structured message filters and output formats.
 
-Decision: `apps/cli/src/help.ts` groups commands (Services, Messages, Email, Database), wraps descriptions to the terminal width, and applies ANSI styling only when the stream is a TTY, `NO_COLOR` is unset and `TERM` is not `dumb`; `format.ts` holds shared colors and table/CSV/JSON formatting. `phi messages` exposes typed phone filters (`--source`, `--country`, `--from`, `--since`, `--until`, `--limit`, `--offset`, `--format`) and full-text query terms. Raw SQL is available through `sqlite3` against `phi db path`, not through a `phi` subcommand. Email has its own grouped `phi email` command tree.
+Decision: `apps/cli/src/help.ts` groups commands (Services, Messages, Email, Config), wraps descriptions to the terminal width, and applies ANSI styling only when the stream is a TTY, `NO_COLOR` is unset and `TERM` is not `dumb`; `format.ts` holds shared colors and table/CSV/JSON formatting. `phi messages` exposes typed phone filters (`--source`, `--country`, `--from`, `--since`, `--until`, `--limit`, `--offset`, `--format`) and full-text query terms. `phi config` pretty-prints the effective config with secrets redacted and the database path (`--json` for machine output), replacing the removed `phi db path` and raw SQL subcommand. Email has its own grouped `phi email` command tree.
 
 Alternatives:
 

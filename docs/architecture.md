@@ -35,7 +35,7 @@ A line is a phone number plus a country and token. Any gateway that terminates t
 
 | Module | Stack | Owns |
 | --- | --- | --- |
-| `apps/cli/` | Bun TypeScript | `phi` entrypoint, grouped colored help, config resolution, `up`/`down`/`status`/`logs`, `messages` query, `email` command dispatch, `db path`, process supervisor |
+| `apps/cli/` | Bun TypeScript | `phi` entrypoint, grouped colored help, config resolution and `config` view, `up`/`down`/`status`/`logs`, `messages` query, `email` command dispatch, process supervisor |
 | `apps/mail/` | Bun TypeScript | webhook ingress, phone payload adapters, REST API, SQLite schema, Maildir email indexing/query/operations, IMAP client/sync loop, database writes |
 | `apps/proxy/` | Bun TypeScript | one adapter per proxy engine: config rendering, start, stop, check; engine-specific config validation (planned) |
 | `packages/shared/` | TypeScript | `phi.toml` schema and loader, E.164 normalization, REST payload types, service status types |
@@ -69,7 +69,7 @@ The message database uses SQLite in WAL mode with a 5 second busy timeout. Table
 
 Email and IMAP tables (`PRAGMA user_version = 3`): `email_settings`, `email_messages`, `email_parts`, `email_contacts`, `email_labels`, `email_message_labels`, `email_folders`, `email_fts` (trigram FTS5 over subject, address, body and embed text), `email_imap_folders` (per-account/folder UIDVALIDITY/UIDNEXT/last UID/sync status) and `email_imap_messages` (UID-to-file mapping and flag letters). Columns and command behavior are in `docs/mail-email.md`.
 
-`apps/mail` owns migrations and all writes. `phi email` subcommands call the library operations directly, so email indexing works with the daemon stopped; the daemon and CLI share SQLite WAL with a 5 second busy timeout. `phi messages` opens SQLite read-only through the shared `listMessages` query; `phi db path` prints the database path for tools such as `sqlite3`. Line state is upserted from `phi.toml` when the mail daemon starts; messages reference the line row rather than copying the country.
+`apps/mail` owns migrations and all writes. `phi email` subcommands call the library operations directly, so email indexing works with the daemon stopped; the daemon and CLI share SQLite WAL with a 5 second busy timeout. `phi messages` opens SQLite read-only through the shared `listMessages` query; `phi config` prints the database path for tools such as `sqlite3`. Line state is upserted from `phi.toml` when the mail daemon starts; messages reference the line row rather than copying the country.
 
 ## Flows
 
@@ -95,7 +95,7 @@ sequenceDiagram
 
 ### Message query
 
-The REST API and the CLI read the same database. The API is the path for network callers and JSON pages; `phi messages` is the local structured query path and prints table, JSON or CSV. Raw SQL is not wrapped by the CLI: `phi db path` prints the file for `sqlite3`.
+The REST API and the CLI read the same database. The API is the path for network callers and JSON pages; `phi messages` is the local structured query path and prints table, JSON or CSV. Raw SQL is not wrapped by the CLI: `phi config` prints the file path for `sqlite3`.
 
 ```mermaid
 sequenceDiagram
@@ -165,7 +165,7 @@ Operators ask: is the mail daemon up, what lines are configured, and which phone
 - `phi status` prints `mail running pid=<pid>` or `mail stopped`; `--json` returns a `ServiceStatus` object. It makes no network calls.
 - `phi logs --lines N` prints the tail of `${XDG_STATE_HOME}/phi/mail.log`.
 - `apps/mail` exposes `GET /health` returning `{status:"ok", database:"ok", sources:<enabled source count>}` and writes one JSON log line per startup, ingest and error event.
-- `GET /messages` and `phi messages` expose stored phone rows; `phi email find --format json2` exposes email rows. Raw inspection uses `sqlite3 <phi db path>` when debugging an adapter.
+- `GET /messages` and `phi messages` expose stored phone rows; `phi email find --format json2` exposes email rows. Raw inspection uses `sqlite3` with the path from `phi config` when debugging an adapter.
 
 ## Failure handling
 

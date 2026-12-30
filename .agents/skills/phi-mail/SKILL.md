@@ -47,7 +47,7 @@ SQLite at `${XDG_DATA_HOME:-~/.local/share}/phi/phi.db` in WAL mode, 5 second bu
 - `messages_fts`: external-content FTS5 table (`body`, `from_e164`, `to_e164`) with trigram tokenizer and sync triggers. MATCH terms of three or more characters index substrings such as CJK words; shorter terms fall back to `LIKE`.
 - Email tables (`email_*`) share the database; see `.agents/skills/phi-email/SKILL.md`.
 
-Only `apps/mail` library code writes the database. `phi messages` opens it read-only; `phi email` commands call `@phi/mail` operations. There is no raw SQL subcommand: `phi db path` prints the database file for `sqlite3`.
+Only `apps/mail` library code writes the database. `phi messages` opens it read-only; `phi email` commands call `@phi/mail` operations. There is no raw SQL subcommand: `phi config` prints the database path for `sqlite3`.
 
 ## Querying phone messages
 
@@ -63,5 +63,5 @@ Flags: `-s/--source NAME`, `--country CC`, `--from NUMBER`, `--since TIME`, `--u
 Raw SQL for ad-hoc joins or debugging goes through SQLite directly:
 
 ```bash
-sqlite3 "$(bun run phi -- db path)" "SELECT l.id, l.country, count(*) FROM messages m JOIN lines l ON l.id = m.line_id GROUP BY l.id"
+sqlite3 ~/.local/share/phi/phi.db "SELECT l.id, l.country, count(*) FROM messages m JOIN lines l ON l.id = m.line_id GROUP BY l.id"
 ```

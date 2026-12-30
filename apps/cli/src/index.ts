@@ -2,6 +2,7 @@
 import { getPhiPaths, loadConfig, type PhiConfig } from "@phi/shared";
 import { runEmailCommand } from "./email-cli";
 import { runMessagesCommand } from "./messages";
+import { runConfigCommand } from "./config-view";
 import { printHelp } from "./help";
 import { paint } from "./format";
 import { formatListenerUrl, mailStatus, readLogTail, startMail, stopMail } from "./supervisor";
@@ -65,13 +66,8 @@ async function runCli(argv: string[]): Promise<number> {
   if (command === "messages") {
     return runMessagesCommand(rest, global.configPath);
   }
-  if (command === "db") {
-    if (rest[0] !== "path") {
-      throw new Error("usage: phi db path");
-    }
-    const config = load(global.configPath, false);
-    console.log(config.mail.databasePath);
-    return 0;
+  if (command === "config") {
+    return runConfigCommand(rest, global.configPath);
   }
   const config = load(global.configPath, command === "up");
 

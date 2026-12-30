@@ -37,8 +37,8 @@ const GROUPS: Array<{ title: string; commands: Row[] }> = [
     ],
   },
   {
-    title: "Database",
-    commands: [["db path", "Print the SQLite database path (open it directly with sqlite3)"]],
+    title: "Config",
+    commands: [["config", "Pretty-print the effective config, including the database path"]],
   },
 ];
 
@@ -225,12 +225,12 @@ const HELP: Record<string, CommandHelp> = {
     ],
     examples: ["email verify signed.eml"],
   },
-  db: {
-    usage: "path [--config PATH]",
+  config: {
+    usage: "[--json] [--config PATH]",
     description:
-      "Print the SQLite database path; query it with sqlite3 or phi messages/email find.",
-    flags: [["--config PATH", "Select the config file"]],
-    examples: ["db path"],
+      "Pretty-print the resolved phi config: service settings, database path, phone sources and IMAP accounts. Secrets are shown as redacted.",
+    flags: [["--json", "Print machine-readable JSON"]],
+    examples: ["config", "config --json"],
   },
 };
 
@@ -240,7 +240,7 @@ function findCommandHelp(args: string[]): CommandHelp | undefined {
   // allow `phi email --help` and `phi messages --help` while flags are stripped
   const joined = args.filter((part) => !part.startsWith("-")).join(" ");
   if (HELP[joined]) return HELP[joined];
-  if (args.length === 2 && ["email", "messages", "db"].includes(args[0] as string))
+  if (args.length === 2 && ["email", "messages", "config"].includes(args[0] as string))
     return HELP[args[0] as string];
   return undefined;
 }

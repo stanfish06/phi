@@ -88,6 +88,7 @@ export interface MailConfig {
   enabled: boolean;
   listen: MailListen;
   authToken?: string;
+  authTokenConfigured: boolean;
   databasePath: string;
   sources: PhoneSourceConfig[];
   accounts: ImapAccountConfig[];
@@ -373,6 +374,7 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
       enabled: mailService?.enabled ?? true,
       listen,
       authToken,
+      authTokenConfigured: Boolean(mailService?.auth_token_env || mailService?.auth_token_file),
       databasePath,
       sources,
       accounts,

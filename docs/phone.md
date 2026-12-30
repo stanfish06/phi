@@ -200,7 +200,7 @@ Query across countries:
 
 ```bash
 bun run phi -- messages --country US --format table
-# for ad-hoc SQL: bun run phi -- db path, then sqlite3 <path>
+# database path is shown by `bun run phi -- config`; use sqlite3 for ad-hoc SQL
 ```
 
 ## Sources

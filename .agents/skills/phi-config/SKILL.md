@@ -24,7 +24,7 @@ Directories are created with mode `0700`, data and state files with `0600`. Test
 - `phi up` loads and validates the entire file before spawning the mail daemon; the daemon repeats validation on start.
 - `services.mail.listen` defaults to `127.0.0.1:8787`. Any non-loopback host requires `services.mail.auth_token_env` or `services.mail.auth_token_file`.
 - Phone line `country` must be a libphonenumber-js supported ISO code; `phone_number` must be a valid E.164 number.
-- `loadConfig({resolveSecrets})` accepts `true` (all secrets), `false` (none) or `"accounts"` (IMAP account passwords only, used by `phi email sync`). CLI `email`/`messages`/`db path` commands use `false` so local queries work without secret env vars, while `phi up` and the daemon resolve every secret; non-loopback auth enforcement runs only when all secrets are resolved.
+- `loadConfig({resolveSecrets})` accepts `true` (all secrets), `false` (none) or `"accounts"` (IMAP account passwords only, used by `phi email sync`). CLI `email`/`messages`/`config` commands use `false` so local inspection works without secret env vars, while `phi up` and the daemon resolve every secret; non-loopback auth enforcement runs only when all secrets are resolved.
 - Email indexing settings (maildir, personal/ignored addresses) live in the database via `phi email init`, not in `phi.toml`.
 - Adding an option means changing the schema in `packages/shared/src/config.ts`, consuming it in the owning module, updating this example and the Contracts table in `docs/architecture.md`.
 
@@ -77,7 +77,7 @@ bun run phi -- status [--json]
 bun run phi -- logs [--lines 50]
 bun run phi -- down
 bun run phi -- messages "verification code" [--source NAME] [--country CC] [--limit 50] [--format table|json|csv]
-bun run phi -- db path
+bun run phi -- config [--json]
 bun run phi -- email init --maildir ~/Maildir --personal-address me@example.com
 bun run phi -- email index
 bun run phi -- email sync [ACCOUNT] [--full] [--quiet]
@@ -85,6 +85,6 @@ bun run phi -- email find "from:alice" [--format plain|json|json2|...]
 bun run phi -- --help              # grouped help; phi email find --help for one command
 ```
 
-`phi messages` and `phi email` never accept raw SQL. For ad-hoc SQL run `sqlite3 "$(bun run phi -- db path)" ...`.
+`phi messages` and `phi email` never accept raw SQL. `phi config` pretty-prints the effective config (database path included, secrets redacted); `--json` gives the same view for scripts. For ad-hoc SQL use `sqlite3` with the database path shown by `phi config`.
 
 All commands accept `--config PATH`; `PHI_CONFIG` overrides the default config path. IMAP account passwords use the same env/file secret rule as webhook tokens; Gmail app passwords must be created with 2-Step Verification enabled and IMAP turned on.

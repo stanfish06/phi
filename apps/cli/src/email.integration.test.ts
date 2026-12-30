@@ -158,9 +158,18 @@ describe("phi CLI email workflow", () => {
     expect(mkdir.code).toBe(0);
     expect(existsSync(path.join(newMaildir, "cur"))).toBe(true);
 
-    const dbPath = await runCli(["db", "path", ...cfg], env);
-    expect(dbPath.code).toBe(0);
-    expect(dbPath.stdout.trim()).toBe(path.join(env.XDG_DATA_HOME, "phi", "phi.db"));
+    const configJson = await runCli(["config", "--json", ...cfg], env);
+    expect(configJson.code).toBe(0);
+    const configView = JSON.parse(configJson.stdout) as {
+      configPath: string;
+      mail: { databasePath: string };
+    };
+    expect(configView.mail.databasePath).toBe(path.join(env.XDG_DATA_HOME, "phi", "phi.db"));
+    expect(configView.configPath).toBe(configPath);
+    const configText = await runCli(["config", ...cfg], env);
+    expect(configText.code).toBe(0);
+    expect(configText.stdout).toContain("database");
+    expect(configText.stdout).toContain(path.join(env.XDG_DATA_HOME, "phi", "phi.db"));
 
     const verify = await runCli(["email", "verify", file, ...cfg], env);
     expect(verify.code).toBe(1);
@@ -169,6 +178,7 @@ describe("phi CLI email workflow", () => {
     expect(help.code).toBe(0);
     expect(help.stdout).toContain("Email:");
     expect(help.stdout).toContain("messages [QUERY]");
+    expect(help.stdout).toContain("Config:");
     const helpFind = await runCli(["email", "find", "--help"], env);
     expect(helpFind.code).toBe(0);
     expect(helpFind.stdout).toContain("mu's query language");
