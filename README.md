@@ -69,7 +69,7 @@ Each `[mail.sources.<name>]` entry is one phone line:
 - `iphone` accepts JSON from iOS forwarding apps: `content`, `text`, `message` or `body` for text; optional `sender` or `from`; optional `date`, `timestamp` or `receivedAt`. Message id comes from the `Idempotency-Key` header or payload `id`/`messageId`; otherwise it is the SHA-256 of the raw body.
 - `virtual-phone` accepts JSON or form encoding with common field names (`from`/`sender`, `to`/`recipient`, `body`/`text`/`message`, `id`/`MessageSid`/`SmsSid`, `timestamp`/`DateSent`). Missing recipient defaults to the line number.
 - Webhook token is accepted as `Authorization: Bearer <token>`, `X-Phi-Token: <token>`, or `?token=<token>`. Fwrd cannot set headers, so put the token in the URL it posts to.
-- For remote lines, expose only `/api/hooks/sms/<source>` through a TLS reverse proxy or tunnel; see [Remote deployment requirements](./docs/deploy-remote.md).
+- A physical iPhone on the same LAN posts to the host's LAN IP, so set `services.mail.listen = "0.0.0.0:8787"` and an `auth_token_env`/`auth_token_file`; the per-line token stays in the webhook URL. Fwrd requires an HTTPS endpoint; expose only `/api/hooks/sms/<source>` through a TLS reverse proxy or tunnel for remote and HTTPS access; see [Remote deployment requirements](./docs/deploy-remote.md).
 
 ## HTTP API
 
