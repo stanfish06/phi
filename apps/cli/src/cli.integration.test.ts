@@ -111,36 +111,41 @@ token_env = "PHI_TEST_CN_TOKEN"
       );
       expect(virtual.status).toBe(201);
 
-      const query = await runCli(
-        [
-          "db",
-          "query",
-          "SELECT l.id AS source, l.country, m.body FROM messages m JOIN lines l ON l.id = m.line_id ORDER BY m.id",
-          "--format",
-          "json",
-          ...configArgs,
-        ],
+      const usQuery = await runCli(
+        ["messages", "--source", "us-line", "--format", "json", ...configArgs],
         env,
       );
-      expect(query.code).toBe(0);
-      expect(JSON.parse(query.stdout)).toEqual([
-        { source: "us-line", country: "US", body: "Your code is 445566" },
-        { source: "cn-line", country: "CN", body: "银行验证码 778899" },
-      ]);
+      expect(usQuery.code).toBe(0);
+      const usBody = JSON.parse(usQuery.stdout) as { items: Array<Record<string, unknown>> };
+      expect(usBody.items).toHaveLength(1);
+      expect(usBody.items[0]).toMatchObject({
+        source: "us-line",
+        country: "US",
+        body: "Your code is 445566",
+      });
 
-      const fts = await runCli(
-        [
-          "db",
-          "query",
-          "SELECT body FROM messages WHERE body LIKE '%778899%'",
-          "--format",
-          "csv",
-          ...configArgs,
-        ],
+      const cnQuery = await runCli(
+        ["messages", "--source", "cn-line", "--format", "json", ...configArgs],
         env,
       );
+      expect(cnQuery.code).toBe(0);
+      const cnBody = JSON.parse(cnQuery.stdout) as { items: Array<Record<string, unknown>> };
+      expect(cnBody.items).toHaveLength(1);
+      expect(cnBody.items[0]).toMatchObject({
+        source: "cn-line",
+        country: "CN",
+        body: "银行验证码 778899",
+      });
+
+      const fts = await runCli(["messages", "778899", "--format", "json", ...configArgs], env);
       expect(fts.code).toBe(0);
-      expect(fts.stdout).toBe("body\n银行验证码 778899\n");
+      expect((JSON.parse(fts.stdout) as { items: unknown[] }).items).toHaveLength(1);
+
+      const table = await runCli(["messages", "--source", "us-line", ...configArgs], env);
+      expect(table.code).toBe(0);
+      expect(table.stdout).toContain("received_at");
+      expect(table.stdout).toContain("us-line");
+      expect(table.stdout).toContain("Your code is 445566");
 
       const statusJson = await runCli(["status", "--json", ...configArgs], env);
       expect(statusJson.code).toBe(0);

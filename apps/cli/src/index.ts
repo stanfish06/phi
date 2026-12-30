@@ -1,19 +1,10 @@
 #!/usr/bin/env bun
 import { getPhiPaths, loadConfig, type PhiConfig } from "@phi/shared";
-import { extractDbQueryArgs, runReadOnlyQuery } from "./db-query";
+import { runEmailCommand } from "./email-cli";
+import { runMessagesCommand } from "./messages";
+import { printHelp } from "./help";
+import { paint } from "./format";
 import { formatListenerUrl, mailStatus, readLogTail, startMail, stopMail } from "./supervisor";
-
-const HELP = `phi - local message indexing and line management
-
-Usage:
-  phi up [--config PATH]                 Start enabled services in the background
-  phi down [--config PATH]               Stop background services
-  phi status [--config PATH] [--json]    Show local service status
-  phi db query <sql> [--format table|json|csv] [--config PATH]
-  phi logs [--lines N] [--config PATH]   Show recent mail daemon logs
-
-Config: --config PATH, PHI_CONFIG, or ~/.config/phi/phi.toml
-`;
 
 interface GlobalArgs {
   configPath?: string;
@@ -43,8 +34,8 @@ function parseGlobalArgs(argv: string[]): GlobalArgs {
   return { configPath, help, rest };
 }
 
-function load(configPath?: string): PhiConfig {
-  return loadConfig({ configPath });
+function load(configPath: string | undefined, resolveSecrets: boolean): PhiConfig {
+  return loadConfig({ configPath, resolveSecrets });
 }
 
 function printStatus(status: { name: string; state: string; pid?: number }, json: boolean): void {
@@ -53,22 +44,41 @@ function printStatus(status: { name: string; state: string; pid?: number }, json
     return;
   }
   const suffix = status.pid ? ` pid=${status.pid}` : "";
-  console.log(`${status.name} ${status.state}${suffix}`);
+  const color = status.state === "running" ? "32" : status.state === "stopped" ? "2" : "33";
+  console.log(`${paint("1;32", status.name)} ${paint(color, status.state)}${paint("2", suffix)}`);
 }
 
 async function runCli(argv: string[]): Promise<number> {
   const global = parseGlobalArgs(argv);
-  if (global.help || global.rest.length === 0) {
-    process.stdout.write(HELP);
+  if (global.help) {
+    printHelp(global.rest);
     return 0;
   }
+  if (global.rest.length === 0) {
+    printHelp([]);
+    return 1;
+  }
   const [command, ...rest] = global.rest;
-  const config = load(global.configPath);
+  if (command === "email") {
+    return await runEmailCommand(rest, global.configPath);
+  }
+  if (command === "messages") {
+    return runMessagesCommand(rest, global.configPath);
+  }
+  if (command === "db") {
+    if (rest[0] !== "path") {
+      throw new Error("usage: phi db path");
+    }
+    const config = load(global.configPath, false);
+    console.log(config.mail.databasePath);
+    return 0;
+  }
+  const config = load(global.configPath, command === "up");
 
   if (command === "up") {
     const status = await startMail(config);
     printStatus(status, false);
-    console.log(`listening ${formatListenerUrl(config)}`);
+    console.log(`${paint("2", "listening")} ${formatListenerUrl(config)}`);
     return 0;
   }
   if (command === "down") {
@@ -95,14 +105,8 @@ async function runCli(argv: string[]): Promise<number> {
     if (tail) console.log(tail);
     return 0;
   }
-  if (command === "db" && rest[0] === "query") {
-    const { sql, format } = extractDbQueryArgs(rest.slice(1));
-    const output = runReadOnlyQuery(config.mail.databasePath, sql, { format });
-    if (output.text) console.log(output.text);
-    return 0;
-  }
-  process.stderr.write(`phi: unknown command: ${global.rest.join(" ")}\n`);
-  process.stderr.write(HELP);
+  process.stderr.write(`${paint("31", "phi:")} unknown command: ${global.rest.join(" ")}\n`);
+  printHelp([], process.stderr);
   return 2;
 }
 
@@ -110,7 +114,8 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   try {
     return await runCli(argv);
   } catch (error) {
-    process.stderr.write(`phi: ${error instanceof Error ? error.message : String(error)}\n`);
+    const message = error instanceof Error ? error.message : String(error);
+    process.stderr.write(`${paint("31", "phi:")} ${message}\n`);
     return 1;
   }
 }

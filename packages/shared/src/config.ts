@@ -84,6 +84,7 @@ export interface LoadConfigOptions {
   configPath?: string;
   env?: Record<string, string | undefined>;
   cwd?: string;
+  resolveSecrets?: boolean;
 }
 
 export function getPhiPaths(env: Record<string, string | undefined> = process.env): PhiPaths {
@@ -195,14 +196,17 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
 
   const mailService = parsed.services?.mail;
   const listen = parseListenAddress(mailService?.listen ?? "127.0.0.1:8787");
-  const authToken = resolveSecretRef(
-    "services.mail.auth_token",
-    mailService?.auth_token_env,
-    mailService?.auth_token_file,
-    env,
-    baseDir,
-    false,
-  );
+  const resolveSecrets = options.resolveSecrets ?? true;
+  const authToken = resolveSecrets
+    ? resolveSecretRef(
+        "services.mail.auth_token",
+        mailService?.auth_token_env,
+        mailService?.auth_token_file,
+        env,
+        baseDir,
+        false,
+      )
+    : undefined;
   if (!isLoopbackHost(listen.host) && !authToken) {
     throw new Error(
       "services.mail.listen is not loopback; set services.mail.auth_token_env or services.mail.auth_token_file",
@@ -233,14 +237,16 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
         `mail.sources.${name}.phone_number: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
-    const token = resolveSecretRef(
-      `mail.sources.${name}.token`,
-      source.token_env,
-      source.token_file,
-      env,
-      baseDir,
-      true,
-    ) as string;
+    const token = resolveSecrets
+      ? (resolveSecretRef(
+          `mail.sources.${name}.token`,
+          source.token_env,
+          source.token_file,
+          env,
+          baseDir,
+          true,
+        ) as string)
+      : "";
     sources.push({
       name,
       type: source.type ?? "webhook",
