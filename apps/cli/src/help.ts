@@ -7,8 +7,14 @@ const GROUPS: Array<{ title: string; commands: Row[] }> = [
   {
     title: "Services",
     commands: [
-      ["up [SERVICE...]", "Start mail services: all (default), messages, email"],
-      ["down [SERVICE...]", "Stop mail services: all (default), messages, email"],
+      [
+        "up [TARGET...]",
+        "Start services: all (default), mail, messages, email, proxy or an engine",
+      ],
+      [
+        "down [TARGET...]",
+        "Stop services: all (default), mail, messages, email, proxy or an engine",
+      ],
       ["status [--watch]", "Show per-service state or monitor continuously"],
       ["logs", "Show recent mail daemon logs"],
     ],
@@ -34,6 +40,14 @@ const GROUPS: Array<{ title: string; commands: Row[] }> = [
       ["email cfind [PATTERN]", "Search the contacts cache"],
       ["email info [TOPIC]", "Show store, fields or maildir information"],
       ["email verify [FILE...]", "Verify PGP/MIME signatures"],
+    ],
+  },
+  {
+    title: "Proxy",
+    commands: [
+      ["proxy start [ENGINE...]", "Validate, render and start enabled proxy engines"],
+      ["proxy stop [ENGINE...]", "Stop proxy engines"],
+      ["proxy check [ENGINE...]", "Check engine process/API status without changing state"],
     ],
   },
   {
@@ -65,18 +79,18 @@ interface CommandHelp {
 
 const HELP: Record<string, CommandHelp> = {
   up: {
-    usage: "[all|messages|email]... [--config PATH]",
+    usage: "[all|mail|messages|email|proxy|ENGINE]... [--config PATH]",
     description:
-      "Start the mail daemon with selected components. No argument or all starts messages (HTTP/webhooks) and email (IMAP sync); messages or email starts only that component; adding a component to a running daemon restarts it with the union.",
+      "Start selected targets. No argument or all starts messages (HTTP/webhooks), email (IMAP sync) and all enabled proxy engines; mail starts messages+email; proxy or an engine name (singbox/clash/xray/dae) starts only proxy engines. Adding a mail component to a running daemon restarts it with the union; proxy engines validate config before spawning and stop at the first failed engine.",
     flags: [["--config PATH", "Select the config file"]],
-    examples: ["up", "up all", "up messages", "up email"],
+    examples: ["up", "up all", "up messages", "up email", "up proxy", "up singbox"],
   },
   down: {
-    usage: "[all|messages|email]... [--config PATH]",
+    usage: "[all|mail|messages|email|proxy|ENGINE]... [--config PATH]",
     description:
-      "Stop selected mail components; no argument or all stops the daemon. Stopping one component restarts the daemon with the remaining components.",
+      "Stop selected targets; no argument or all stops mail daemon and enabled proxy engines. Stopping one mail component restarts the daemon with the remaining components; proxy/engine names stop only those engines.",
     flags: [["--config PATH", "Select the config file"]],
-    examples: ["down", "down all", "down messages", "down email"],
+    examples: ["down", "down all", "down messages", "down proxy", "down clash"],
   },
   status: {
     usage: "[--json] [--watch|--monitor [--interval N]] [--config PATH]",
@@ -261,6 +275,34 @@ const HELP: Record<string, CommandHelp> = {
       ["--verbose", "Show full gpg output"],
     ],
     examples: ["email verify signed.eml"],
+  },
+  proxy: {
+    usage: "<start|stop|check> [ENGINE...]",
+    description:
+      "Proxy engine lifecycle for enabled [proxy.engines.<name>] entries (singbox, clash, xray, dae). start renders config, validates with the engine binary, stages config under the state directory and spawns detached; check combines pid liveness with the API probe when api_port is set.",
+    flags: [],
+    examples: ["proxy start", "proxy start singbox", "proxy check clash", "proxy stop"],
+  },
+  "proxy start": {
+    usage: "[ENGINE...] [--config PATH]",
+    description:
+      "Render/validate/start enabled proxy engines (or named engines). Validation failure leaves no process and no partial config; an already running engine is idempotent.",
+    flags: [["--config PATH", "Select the config file"]],
+    examples: ["proxy start", "proxy start singbox"],
+  },
+  "proxy stop": {
+    usage: "[ENGINE...] [--config PATH]",
+    description:
+      "Stop enabled engines (or named engines) with SIGTERM then SIGKILL after 5s; idempotent.",
+    flags: [["--config PATH", "Select the config file"]],
+    examples: ["proxy stop", "proxy stop clash"],
+  },
+  "proxy check": {
+    usage: "[ENGINE...] [--config PATH]",
+    description:
+      "Read-only engine status: stopped when pid is absent/dead, unhealthy when the API probe fails, running otherwise. Exits non-zero unless every checked engine is running.",
+    flags: [["--config PATH", "Select the config file"]],
+    examples: ["proxy check", "proxy check singbox"],
   },
   backup: {
     usage:

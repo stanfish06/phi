@@ -8,6 +8,7 @@
   "type": "module",
   "dependencies": {
     "@phi/mail": "workspace:*",
+    "@phi/proxy": "workspace:*",
     "@phi/shared": "workspace:*"
   }
 }

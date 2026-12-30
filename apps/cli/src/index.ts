@@ -1,20 +1,28 @@
 #!/usr/bin/env bun
 import { getPhiPaths, loadConfig, type PhiConfig, type ServiceStatus } from "@phi/shared";
+import {
+  enabledEngineConfigs,
+  engineContext,
+  proxyEngineStatuses,
+  startProxyEngine,
+  stopProxyEngine,
+} from "@phi/proxy";
 import { runBackupCommand } from "./backup";
 import { runMigrateCommand } from "./migrate";
 import { runEmailCommand } from "./email-cli";
 import { runMessagesCommand } from "./messages";
 import { runConfigCommand } from "./config-view";
+import { runProxyCommand } from "./proxy-cli";
 import { printHelp } from "./help";
-import { paint } from "./format";
+import { paint, printStatuses } from "./format";
 import {
   formatListenerUrl,
-  parseServiceNames,
   readLogTail,
   serviceStatuses,
   startMail,
   stopMailServices,
 } from "./supervisor";
+import { parseServiceTargets } from "./targets";
 
 interface GlobalArgs {
   configPath?: string;
@@ -44,24 +52,8 @@ function parseGlobalArgs(argv: string[]): GlobalArgs {
   return { configPath, help, rest };
 }
 
-function load(configPath: string | undefined, resolveSecrets: boolean): PhiConfig {
+function load(configPath: string | undefined, resolveSecrets: boolean | "proxy"): PhiConfig {
   return loadConfig({ configPath, resolveSecrets });
-}
-
-function printStatus(statuses: ServiceStatus[], json: boolean): void {
-  if (json) {
-    console.log(JSON.stringify(statuses));
-    return;
-  }
-  const width = Math.max(...statuses.map((status) => status.name.length), 1);
-  for (const status of statuses) {
-    const suffix = status.pid !== undefined ? ` pid=${status.pid}` : "";
-    const detail = status.detail ? ` ${status.detail}` : "";
-    const color = status.state === "running" ? "32" : status.state === "stopped" ? "2" : "33";
-    console.log(
-      `${paint("1;32", status.name.padEnd(width))} ${paint(color, status.state)}${paint("2", suffix + detail)}`,
-    );
-  }
 }
 
 async function runStatus(config: PhiConfig, rest: string[]): Promise<number> {
@@ -89,13 +81,17 @@ async function runStatus(config: PhiConfig, rest: string[]): Promise<number> {
       throw new Error(`unknown status option: ${arg}`);
     }
   }
-  const render = () => {
+  const collectStatuses = async (): Promise<ServiceStatus[]> => [
+    ...serviceStatuses(config),
+    ...(await proxyEngineStatuses(config)),
+  ];
+  const render = async () => {
     if (watch && !json && process.stdout.isTTY) process.stdout.write("\x1b[2J\x1b[H");
     if (watch && !json) console.log(`# ${new Date().toISOString()}`);
-    printStatus(serviceStatuses(config), json);
+    printStatuses(await collectStatuses(), json);
   };
   if (!watch) {
-    render();
+    await render();
     return 0;
   }
   let stopped = false;
@@ -106,7 +102,7 @@ async function runStatus(config: PhiConfig, rest: string[]): Promise<number> {
   process.once("SIGTERM", onSigint);
   try {
     while (!stopped) {
-      render();
+      await render();
       const deadline = Date.now() + intervalSeconds * 1000;
       while (!stopped && Date.now() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, Math.min(200, deadline - Date.now())));
@@ -115,6 +111,50 @@ async function runStatus(config: PhiConfig, rest: string[]): Promise<number> {
   } finally {
     process.off("SIGINT", onSigint);
     process.off("SIGTERM", onSigint);
+  }
+  return 0;
+}
+
+async function startProxyTargets(
+  config: PhiConfig,
+  engineNames: string[],
+  statuses: ServiceStatus[],
+): Promise<number> {
+  const contexts = enabledEngineConfigs(config, engineNames).map((engine) =>
+    engineContext(config, engine),
+  );
+  for (const context of contexts) {
+    try {
+      statuses.push(await startProxyEngine(context));
+    } catch (error) {
+      printStatuses(statuses);
+      process.stderr.write(
+        `phi: ${context.engine.name}: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+      return 1;
+    }
+  }
+  return 0;
+}
+
+async function stopProxyTargets(
+  config: PhiConfig,
+  engineNames: string[],
+  statuses: ServiceStatus[],
+): Promise<number> {
+  const contexts = enabledEngineConfigs(config, engineNames).map((engine) =>
+    engineContext(config, engine),
+  );
+  for (const context of contexts) {
+    try {
+      statuses.push(await stopProxyEngine(context));
+    } catch (error) {
+      printStatuses(statuses);
+      process.stderr.write(
+        `phi: ${context.engine.name}: ${error instanceof Error ? error.message : String(error)}\n`,
+      );
+      return 1;
+    }
   }
   return 0;
 }
@@ -145,27 +185,45 @@ async function runCli(argv: string[]): Promise<number> {
   if (command === "config") {
     return runConfigCommand(rest, global.configPath);
   }
-  const config = load(global.configPath, command === "up");
+  if (command === "proxy") {
+    return await runProxyCommand(rest, global.configPath);
+  }
+  const config = load(
+    global.configPath,
+    command === "up" ? true : command === "down" || command === "status" ? "proxy" : false,
+  );
 
   if (command === "up") {
-    const services = parseServiceNames(rest);
-    const statuses = await startMail(config, { services });
-    printStatus(
-      statuses.filter(
-        (status) =>
-          services.includes(status.name as "messages" | "email") || status.state === "running",
-      ),
-      false,
-    );
-    if (statuses.some((status) => status.name === "messages" && status.state === "running")) {
-      console.log(`${paint("2", "listening")} ${formatListenerUrl(config)}`);
+    const targets = parseServiceTargets(rest, config);
+    const statuses: ServiceStatus[] = [];
+    if (targets.mail.length > 0) {
+      const mailStatuses = await startMail(config, { services: targets.mail });
+      const selected = mailStatuses.filter((status) =>
+        targets.mail.includes(status.name as "messages" | "email"),
+      );
+      statuses.push(...selected);
+      if (selected.some((status) => status.name === "messages" && status.state === "running")) {
+        console.log(`${paint("2", "listening")} ${formatListenerUrl(config)}`);
+      }
     }
+    if (targets.engines.length > 0) {
+      const code = await startProxyTargets(config, targets.engines, statuses);
+      if (code !== 0) return code;
+    }
+    printStatuses(statuses);
     return 0;
   }
   if (command === "down") {
-    const services = parseServiceNames(rest);
-    const statuses = await stopMailServices(config, services);
-    printStatus(statuses, false);
+    const targets = parseServiceTargets(rest, config);
+    const statuses: ServiceStatus[] = [];
+    if (targets.mail.length > 0) {
+      statuses.push(...(await stopMailServices(config, targets.mail)));
+    }
+    if (targets.engines.length > 0) {
+      const code = await stopProxyTargets(config, targets.engines, statuses);
+      if (code !== 0) return code;
+    }
+    printStatuses(statuses);
     return 0;
   }
   if (command === "status") {

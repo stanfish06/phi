@@ -5,6 +5,18 @@ import { Schema } from "effect";
 import type { CountryCode } from "libphonenumber-js";
 import { normalizeCountry, parseE164PhoneNumber } from "./phone";
 import { loadDotEnvFile } from "./dotenv";
+import type {
+  ProxyConfig,
+  ProxyEngineConfig,
+  ProxyEngineName,
+  ProxyGroupConfig,
+  ProxyGroupType,
+  ProxyInboundConfig,
+  ProxyNodeConfig,
+  ProxyNodeType,
+  ProxyRuleConfig,
+  ProxyRuleType,
+} from "./proxy";
 
 const SourceSchema = Schema.Struct({
   type: Schema.optional(Schema.Literals(["webhook"])),
@@ -70,10 +82,70 @@ const BackupSchema = Schema.Struct({
   targets: Schema.optional(Schema.Record(Schema.String, BackupTargetSchema)),
 });
 
+const ProxyNodeSchema = Schema.Struct({
+  type: Schema.Literals(["socks", "http", "shadowsocks", "vmess", "vless", "trojan"]),
+  server: Schema.String,
+  port: Schema.Number,
+  username: Schema.optional(Schema.String),
+  password_env: Schema.optional(Schema.String),
+  password_file: Schema.optional(Schema.String),
+  method: Schema.optional(Schema.String),
+  uuid_env: Schema.optional(Schema.String),
+  uuid_file: Schema.optional(Schema.String),
+  alter_id: Schema.optional(Schema.Number),
+  security: Schema.optional(Schema.String),
+  flow: Schema.optional(Schema.String),
+  sni: Schema.optional(Schema.String),
+  network: Schema.optional(Schema.String),
+  path: Schema.optional(Schema.String),
+  tls: Schema.optional(Schema.Boolean),
+  skip_cert_verify: Schema.optional(Schema.Boolean),
+});
+
+const ProxyInboundSchema = Schema.Struct({
+  listen: Schema.optional(Schema.String),
+  mixed_port: Schema.optional(Schema.Number),
+  socks_port: Schema.optional(Schema.Number),
+  http_port: Schema.optional(Schema.Number),
+  allow_lan: Schema.optional(Schema.Boolean),
+});
+
+const ProxyGroupSchema = Schema.Struct({
+  type: Schema.Literals(["select", "url-test", "fallback"]),
+  proxies: Schema.Array(Schema.String),
+  url: Schema.optional(Schema.String),
+  interval: Schema.optional(Schema.Number),
+  tolerance: Schema.optional(Schema.Number),
+});
+
+const ProxyRuleSchema = Schema.Struct({
+  type: Schema.Literals(["domain", "domain_suffix", "ip_cidr"]),
+  values: Schema.Array(Schema.String),
+  outbound: Schema.String,
+});
+
+const ProxyEngineSchema = Schema.Struct({
+  enabled: Schema.optional(Schema.Boolean),
+  binary: Schema.optional(Schema.String),
+  api_port: Schema.optional(Schema.Number),
+  api_secret_env: Schema.optional(Schema.String),
+  api_secret_file: Schema.optional(Schema.String),
+});
+
+const ProxySchema = Schema.Struct({
+  final: Schema.optional(Schema.String),
+  inbound: Schema.optional(ProxyInboundSchema),
+  nodes: Schema.optional(Schema.Record(Schema.String, ProxyNodeSchema)),
+  groups: Schema.optional(Schema.Record(Schema.String, ProxyGroupSchema)),
+  rules: Schema.optional(Schema.Array(ProxyRuleSchema)),
+  engines: Schema.optional(Schema.Record(Schema.String, ProxyEngineSchema)),
+});
+
 const RawConfigSchema = Schema.Struct({
   services: Schema.optional(ServicesSchema),
   mail: Schema.optional(MailSchema),
   backup: Schema.optional(BackupSchema),
+  proxy: Schema.optional(ProxySchema),
 });
 
 export type PhoneSourceType = "webhook";
@@ -143,6 +215,7 @@ export interface PhiConfig {
   configExists: boolean;
   mail: MailConfig;
   backup: BackupConfig;
+  proxy: ProxyConfig;
 }
 
 export interface PhiPaths {
@@ -159,7 +232,7 @@ export interface LoadConfigOptions {
   configPath?: string;
   env?: Record<string, string | undefined>;
   cwd?: string;
-  resolveSecrets?: boolean | "accounts";
+  resolveSecrets?: boolean | "accounts" | "backup" | "proxy";
 }
 
 export function getPhiPaths(env: Record<string, string | undefined> = process.env): PhiPaths {
@@ -279,6 +352,7 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
   const resolveAll = secretMode === true;
   const resolveAccounts = secretMode === true || secretMode === "accounts";
   const resolveBackup = secretMode === true || secretMode === "backup";
+  const resolveProxy = secretMode === true || secretMode === "proxy";
   const authToken = resolveAll
     ? resolveSecretRef(
         "services.mail.auth_token",
@@ -490,6 +564,245 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
     }
   }
 
+  const proxyInbound: ProxyInboundConfig | undefined = parsed.proxy?.inbound
+    ? {
+        listen: (parsed.proxy.inbound.listen ?? "127.0.0.1").trim(),
+        mixedPort: parsed.proxy.inbound.mixed_port,
+        socksPort: parsed.proxy.inbound.socks_port,
+        httpPort: parsed.proxy.inbound.http_port,
+        allowLan: parsed.proxy.inbound.allow_lan ?? false,
+      }
+    : undefined;
+  if (proxyInbound) {
+    if (!proxyInbound.listen) throw new Error("proxy.inbound.listen must not be empty");
+    for (const [key, value] of [
+      ["mixed_port", proxyInbound.mixedPort],
+      ["socks_port", proxyInbound.socksPort],
+      ["http_port", proxyInbound.httpPort],
+    ] as const) {
+      if (value !== undefined && (!Number.isInteger(value) || value < 1 || value > 65535)) {
+        throw new Error(`proxy.inbound.${key} must be an integer between 1 and 65535`);
+      }
+    }
+  }
+  const resolveProxySecret = (
+    label: string,
+    envName: string | undefined,
+    fileName: string | undefined,
+    required: boolean,
+  ): string | undefined => {
+    if (envName && fileName) {
+      throw new Error(`${label}: set only one of ${label.split(".").pop()}_env and _file`);
+    }
+    if (!envName && !fileName) {
+      if (required) throw new Error(`${label}: set ${label}_env or ${label}_file`);
+      return undefined;
+    }
+    return resolveProxy
+      ? resolveSecretRef(label, envName, fileName, env, baseDir, required)
+      : undefined;
+  };
+  const proxyNodes: ProxyNodeConfig[] = [];
+  for (const [name, node] of Object.entries(parsed.proxy?.nodes ?? {})) {
+    const type = node.type as ProxyNodeType;
+    const server = node.server.trim();
+    if (!server) throw new Error(`proxy.nodes.${name}.server must not be empty`);
+    if (!Number.isInteger(node.port) || node.port < 1 || node.port > 65535) {
+      throw new Error(`proxy.nodes.${name}.port must be an integer between 1 and 65535`);
+    }
+    const requiresPassword = type === "shadowsocks" || type === "trojan";
+    const requiresUuid = type === "vmess" || type === "vless";
+    if (node.uuid_env || node.uuid_file) {
+      if (!requiresUuid) {
+        throw new Error(`proxy.nodes.${name}.uuid is only valid for vmess/vless`);
+      }
+    }
+    if (
+      (node.method || node.password_env || node.password_file) &&
+      type !== "shadowsocks" &&
+      type !== "trojan" &&
+      type !== "socks" &&
+      type !== "http"
+    ) {
+      throw new Error(`proxy.nodes.${name}: unsupported node fields for type ${type}`);
+    }
+    if (node.method && type !== "shadowsocks") {
+      throw new Error(`proxy.nodes.${name}.method is only valid for shadowsocks`);
+    }
+    if (type === "shadowsocks" && !node.method?.trim()) {
+      throw new Error(`proxy.nodes.${name}.method is required for shadowsocks`);
+    }
+    if ((node.alter_id !== undefined || node.security || node.flow) && !requiresUuid) {
+      throw new Error(`proxy.nodes.${name}: alter_id/security/flow are only valid for vmess/vless`);
+    }
+    if (node.flow && type !== "vless") {
+      throw new Error(`proxy.nodes.${name}.flow is only valid for vless`);
+    }
+    const network = (node.network ?? "tcp").trim().toLowerCase();
+    if (!["tcp", "ws", "grpc"].includes(network)) {
+      throw new Error(`proxy.nodes.${name}.network must be tcp, ws or grpc`);
+    }
+    if (node.path && network === "tcp") {
+      throw new Error(`proxy.nodes.${name}.path requires network ws or grpc`);
+    }
+    const password = resolveProxySecret(
+      `proxy.nodes.${name}.password`,
+      node.password_env,
+      node.password_file,
+      requiresPassword,
+    );
+    const uuid = resolveProxySecret(
+      `proxy.nodes.${name}.uuid`,
+      node.uuid_env,
+      node.uuid_file,
+      requiresUuid,
+    );
+    proxyNodes.push({
+      name,
+      type,
+      server,
+      port: node.port,
+      username: node.username?.trim() || undefined,
+      password,
+      method: node.method?.trim() || undefined,
+      uuid,
+      alterId: node.alter_id ?? 0,
+      security: node.security ?? "auto",
+      flow: node.flow?.trim() || undefined,
+      sni: node.sni?.trim() || undefined,
+      network,
+      path: node.path?.trim() || undefined,
+      tls: node.tls ?? false,
+      skipCertVerify: node.skip_cert_verify ?? false,
+    });
+  }
+  const proxyGroups: ProxyGroupConfig[] = [];
+  for (const [name, group] of Object.entries(parsed.proxy?.groups ?? {})) {
+    if (!name.trim()) throw new Error("proxy group name must not be empty");
+    if (group.proxies.length === 0) {
+      throw new Error(`proxy.groups.${name}.proxies must not be empty`);
+    }
+    const interval = group.interval ?? 300;
+    if (!Number.isInteger(interval) || interval < 1) {
+      throw new Error(`proxy.groups.${name}.interval must be a positive integer`);
+    }
+    proxyGroups.push({
+      name,
+      type: group.type as ProxyGroupType,
+      proxies: group.proxies.map((item) => item.trim()).filter(Boolean),
+      url: group.url?.trim() || "http://www.gstatic.com/generate_204",
+      interval,
+      tolerance: group.tolerance,
+    });
+  }
+  const nodeNames = new Set(proxyNodes.map((node) => node.name));
+  const groupNames = new Set(proxyGroups.map((group) => group.name));
+  for (const name of nodeNames) {
+    if (name === "direct" || name === "DIRECT") {
+      throw new Error(`proxy node name ${name} is reserved`);
+    }
+  }
+  for (const name of groupNames) {
+    if (name === "direct" || name === "DIRECT" || nodeNames.has(name)) {
+      throw new Error(`proxy group name ${name} conflicts with another outbound`);
+    }
+  }
+  const outbounds = new Set([...nodeNames, ...groupNames, "direct"]);
+  for (const group of proxyGroups) {
+    for (const member of group.proxies) {
+      if (!outbounds.has(member)) {
+        throw new Error(`proxy.groups.${group.name} references unknown outbound: ${member}`);
+      }
+      if (member === group.name) {
+        throw new Error(`proxy.groups.${group.name} cannot reference itself`);
+      }
+    }
+  }
+  const visiting = new Set<string>();
+  const visited = new Set<string>();
+  const groupByName = new Map(proxyGroups.map((group) => [group.name, group]));
+  const visitGroup = (name: string): void => {
+    if (visited.has(name)) return;
+    if (visiting.has(name)) throw new Error(`proxy group cycle detected at ${name}`);
+    visiting.add(name);
+    const group = groupByName.get(name);
+    if (group) {
+      for (const member of group.proxies) {
+        if (groupByName.has(member)) visitGroup(member);
+      }
+    }
+    visiting.delete(name);
+    visited.add(name);
+  };
+  for (const group of proxyGroups) visitGroup(group.name);
+  const proxyRules: ProxyRuleConfig[] = [];
+  for (const [index, rule] of (parsed.proxy?.rules ?? []).entries()) {
+    const values = rule.values.map((value) => value.trim()).filter(Boolean);
+    if (values.length === 0) {
+      throw new Error(`proxy.rules[${index}].values must not be empty`);
+    }
+    if (!outbounds.has(rule.outbound)) {
+      throw new Error(`proxy.rules[${index}] references unknown outbound: ${rule.outbound}`);
+    }
+    proxyRules.push({
+      type: rule.type as ProxyRuleType,
+      values,
+      outbound: rule.outbound,
+    });
+  }
+  const defaultFinal = proxyGroups[0]?.name ?? proxyNodes[0]?.name ?? "direct";
+  const proxyFinal = parsed.proxy?.final?.trim() || defaultFinal;
+  if (!outbounds.has(proxyFinal)) {
+    throw new Error(`proxy.final references unknown outbound: ${proxyFinal}`);
+  }
+  const proxyEngines: ProxyEngineConfig[] = [];
+  const defaultBinaries: Record<ProxyEngineName, string> = {
+    singbox: "sing-box",
+    clash: "mihomo",
+    xray: "xray",
+    dae: "dae",
+  };
+  for (const [name, engine] of Object.entries(parsed.proxy?.engines ?? {})) {
+    if (!Object.hasOwn(defaultBinaries, name)) {
+      throw new Error(
+        `proxy.engines.${name}: unknown engine (expected singbox, clash, xray or dae)`,
+      );
+    }
+    if (engine.enabled === false) continue;
+    const engineName = name as ProxyEngineName;
+    if (engine.api_port !== undefined) {
+      if (!Number.isInteger(engine.api_port) || engine.api_port < 1 || engine.api_port > 65535) {
+        throw new Error(`proxy.engines.${name}.api_port must be an integer between 1 and 65535`);
+      }
+      if (engineName === "xray" || engineName === "dae") {
+        throw new Error(`proxy.engines.${name}.api_port is not supported for ${engineName}`);
+      }
+    }
+    if (engine.api_secret_env && engine.api_secret_file) {
+      throw new Error(`proxy.engines.${name}: set only one of api_secret_env and api_secret_file`);
+    }
+    if ((engine.api_secret_env || engine.api_secret_file) && engine.api_port === undefined) {
+      throw new Error(`proxy.engines.${name}.api_secret requires api_port`);
+    }
+    const apiSecretConfigured = Boolean(engine.api_secret_env || engine.api_secret_file);
+    const apiSecret = resolveProxySecret(
+      `proxy.engines.${name}.api_secret`,
+      engine.api_secret_env,
+      engine.api_secret_file,
+      false,
+    );
+    const binary = engine.binary?.trim() || defaultBinaries[engineName];
+    if (!binary) throw new Error(`proxy.engines.${name}.binary must not be empty`);
+    proxyEngines.push({
+      name: engineName,
+      enabled: true,
+      binary,
+      apiPort: engine.api_port,
+      apiSecret,
+      apiSecretConfigured,
+    });
+  }
+
   return {
     configPath,
     configExists,
@@ -506,6 +819,14 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
       dir: backupDir,
       keep: backupKeep,
       targets: backupTargets,
+    },
+    proxy: {
+      inbound: proxyInbound,
+      nodes: proxyNodes,
+      groups: proxyGroups,
+      rules: proxyRules,
+      final: proxyFinal,
+      engines: proxyEngines,
     },
   };
 }

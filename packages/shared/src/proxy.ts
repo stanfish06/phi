@@ -1,0 +1,90 @@
+import type { ServiceStatus } from "./status";
+
+export type ProxyEngineName = "singbox" | "clash" | "xray" | "dae";
+export type ProxyNodeType = "socks" | "http" | "shadowsocks" | "vmess" | "vless" | "trojan";
+export type ProxyGroupType = "select" | "url-test" | "fallback";
+export type ProxyRuleType = "domain" | "domain_suffix" | "ip_cidr";
+
+export interface ProxyInboundConfig {
+  listen: string;
+  mixedPort?: number;
+  socksPort?: number;
+  httpPort?: number;
+  allowLan: boolean;
+}
+
+export interface ProxyNodeConfig {
+  name: string;
+  type: ProxyNodeType;
+  server: string;
+  port: number;
+  username?: string;
+  password?: string;
+  method?: string;
+  uuid?: string;
+  alterId: number;
+  security: string;
+  flow?: string;
+  sni?: string;
+  network: string;
+  path?: string;
+  tls: boolean;
+  skipCertVerify: boolean;
+}
+
+export interface ProxyGroupConfig {
+  name: string;
+  type: ProxyGroupType;
+  proxies: string[];
+  url: string;
+  interval: number;
+  tolerance?: number;
+}
+
+export interface ProxyRuleConfig {
+  type: ProxyRuleType;
+  values: string[];
+  outbound: string;
+}
+
+export interface ProxyEngineConfig {
+  name: ProxyEngineName;
+  enabled: boolean;
+  binary: string;
+  apiPort?: number;
+  apiSecret?: string;
+  apiSecretConfigured: boolean;
+}
+
+export interface ProxyConfig {
+  inbound?: ProxyInboundConfig;
+  nodes: ProxyNodeConfig[];
+  groups: ProxyGroupConfig[];
+  rules: ProxyRuleConfig[];
+  final: string;
+  engines: ProxyEngineConfig[];
+}
+
+export interface ProxyRuntimePaths {
+  stateDir: string;
+  engineDir: string;
+  configPath: string;
+  pidPath: string;
+  logPath: string;
+}
+
+export interface ProxyEngineContext {
+  model: ProxyConfig;
+  engine: ProxyEngineConfig;
+  paths: ProxyRuntimePaths;
+}
+
+export interface ProxyEngine {
+  name: ProxyEngineName;
+  defaultBinary: string;
+  configFileName: string;
+  renderConfig(context: ProxyEngineContext): string;
+  start(context: ProxyEngineContext): Promise<ServiceStatus>;
+  stop(context: ProxyEngineContext): Promise<ServiceStatus>;
+  check(context: ProxyEngineContext): Promise<ServiceStatus>;
+}

@@ -24,13 +24,13 @@ typecheck: ## Type-check all workspaces
 	bun run typecheck
 
 unit: ## Run unit and integration tests (excluding CLI process e2e)
-	bun test packages apps/mail apps/cli/src/cli-ui.test.ts
+	bun test packages apps/mail apps/proxy apps/cli/src/cli-ui.test.ts
 
 test: ## Run all bun tests
 	bun test
 
 e2e: ## Run CLI lifecycle end-to-end tests
-	bun test apps/cli/src/cli.integration.test.ts apps/cli/src/email.integration.test.ts apps/cli/src/imap.integration.test.ts apps/cli/src/backup.integration.test.ts apps/cli/src/migrate.integration.test.ts
+	bun test apps/cli/src/cli.integration.test.ts apps/cli/src/email.integration.test.ts apps/cli/src/imap.integration.test.ts apps/cli/src/backup.integration.test.ts apps/cli/src/migrate.integration.test.ts apps/cli/src/proxy.integration.test.ts
 
 build: ## Type-check and verify the CLI entrypoint loads
 	bun build apps/cli/src/index.ts --target=bun --outfile=/tmp/phi-cli-build.js >/dev/null

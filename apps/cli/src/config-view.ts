@@ -12,6 +12,40 @@ export interface ConfigView {
       authToken: string | null;
     };
   };
+  proxy: {
+    final: string;
+    inbound: {
+      listen: string;
+      mixedPort: number | null;
+      socksPort: number | null;
+      httpPort: number | null;
+      allowLan: boolean;
+    } | null;
+    nodes: Array<{
+      name: string;
+      type: string;
+      server: string;
+      port: number;
+      method: string | null;
+      network: string;
+      tls: boolean;
+      credentials: string | null;
+    }>;
+    groups: Array<{
+      name: string;
+      type: string;
+      proxies: string[];
+      url: string;
+      interval: number;
+    }>;
+    rules: Array<{ type: string; values: string[]; outbound: string }>;
+    engines: Array<{
+      name: string;
+      binary: string;
+      apiPort: number | null;
+      apiSecret: string | null;
+    }>;
+  };
   backup: {
     dir: string;
     keep: number;
@@ -64,6 +98,46 @@ export function configToView(config: PhiConfig): ConfigView {
         listen: `${config.mail.listen.host}:${config.mail.listen.port}`,
         authToken: config.mail.authTokenConfigured ? "[redacted]" : null,
       },
+    },
+    proxy: {
+      final: config.proxy.final,
+      inbound: config.proxy.inbound
+        ? {
+            listen: config.proxy.inbound.listen,
+            mixedPort: config.proxy.inbound.mixedPort ?? null,
+            socksPort: config.proxy.inbound.socksPort ?? null,
+            httpPort: config.proxy.inbound.httpPort ?? null,
+            allowLan: config.proxy.inbound.allowLan,
+          }
+        : null,
+      nodes: config.proxy.nodes.map((node) => ({
+        name: node.name,
+        type: node.type,
+        server: node.server,
+        port: node.port,
+        method: node.method ?? null,
+        network: node.network,
+        tls: node.tls,
+        credentials: node.password || node.uuid ? "[redacted]" : null,
+      })),
+      groups: config.proxy.groups.map((group) => ({
+        name: group.name,
+        type: group.type,
+        proxies: group.proxies,
+        url: group.url,
+        interval: group.interval,
+      })),
+      rules: config.proxy.rules.map((rule) => ({
+        type: rule.type,
+        values: rule.values,
+        outbound: rule.outbound,
+      })),
+      engines: config.proxy.engines.map((engine) => ({
+        name: engine.name,
+        binary: engine.binary,
+        apiPort: engine.apiPort ?? null,
+        apiSecret: engine.apiSecretConfigured ? "[redacted]" : null,
+      })),
     },
     backup: {
       dir: config.backup.dir,
@@ -139,6 +213,62 @@ export function formatConfig(config: PhiConfig, color = false): string {
     ["mail.listen", view.services.mail.listen],
     ["mail.auth_token", view.services.mail.authToken ?? "(not configured)"],
   ]);
+  lines.push("", heading("Proxy:"));
+  pairs("  ", [["final", view.proxy.final]]);
+  if (view.proxy.inbound) {
+    pairs("  ", [
+      ["listen", view.proxy.inbound.listen],
+      ["mixed_port", view.proxy.inbound.mixedPort],
+      ["socks_port", view.proxy.inbound.socksPort],
+      ["http_port", view.proxy.inbound.httpPort],
+      ["allow_lan", view.proxy.inbound.allowLan],
+    ]);
+  }
+  if (view.proxy.nodes.length === 0) {
+    lines.push(`  ${key("nodes")}  ${dim("(none)")}`);
+  } else {
+    lines.push(`  ${key("nodes")}:`);
+    for (const node of view.proxy.nodes) {
+      lines.push(`    ${key(node.name)}`);
+      pairs("      ", [
+        ["type", node.type],
+        ["server", `${node.server}:${node.port}`],
+        ["method", node.method],
+        ["network", node.network],
+        ["tls", node.tls],
+        ["credentials", node.credentials],
+      ]);
+    }
+  }
+  if (view.proxy.groups.length === 0) {
+    lines.push(`  ${key("groups")}  ${dim("(none)")}`);
+  } else {
+    lines.push(`  ${key("groups")}:`);
+    for (const group of view.proxy.groups) {
+      lines.push(`    ${key(group.name)}  ${group.type} proxies=${formatValue(group.proxies)}`);
+    }
+  }
+  if (view.proxy.rules.length === 0) {
+    lines.push(`  ${key("rules")}  ${dim("(none)")}`);
+  } else {
+    lines.push(`  ${key("rules")}:`);
+    for (const rule of view.proxy.rules) {
+      lines.push(`    ${rule.type}(${rule.values.join(", ")}) -> ${rule.outbound}`);
+    }
+  }
+  if (view.proxy.engines.length === 0) {
+    lines.push(`  ${key("engines")}  ${dim("(none)")}`);
+  } else {
+    lines.push(`  ${key("engines")}:`);
+    for (const engine of view.proxy.engines) {
+      lines.push(`    ${key(engine.name)}`);
+      pairs("      ", [
+        ["binary", engine.binary],
+        ["api_port", engine.apiPort],
+        ["api_secret", engine.apiSecret],
+      ]);
+    }
+  }
   lines.push("", heading("Backup:"));
   pairs("  ", [
     ["dir", view.backup.dir],

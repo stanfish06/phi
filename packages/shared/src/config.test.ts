@@ -347,6 +347,169 @@ bucket = "b"
     );
   });
 
+  test("parses proxy model, resolves node secrets and validates references", () => {
+    const dir = tempDir();
+    const configPath = path.join(dir, "phi.toml");
+    writeFileSync(
+      path.join(dir, ".env"),
+      "PHI_NODE_PASS=node-pass\nPHI_NODE_UUID=node-uuid\nPHI_API_SECRET=api-secret\n",
+    );
+    writeFileSync(
+      configPath,
+      `
+[proxy]
+final = "proxy"
+
+[proxy.inbound]
+listen = "127.0.0.1"
+mixed_port = 2080
+allow_lan = false
+
+[proxy.nodes.ss]
+type = "shadowsocks"
+server = "ss.example.com"
+port = 8388
+method = "aes-256-gcm"
+password_env = "PHI_NODE_PASS"
+
+[proxy.nodes.vmess]
+type = "vmess"
+server = "vmess.example.com"
+port = 443
+uuid_env = "PHI_NODE_UUID"
+alter_id = 0
+security = "auto"
+network = "ws"
+path = "/ws"
+tls = true
+sni = "vmess.example.com"
+
+[proxy.groups.proxy]
+type = "url-test"
+proxies = ["ss", "vmess", "direct"]
+url = "http://www.gstatic.com/generate_204"
+interval = 120
+
+[[proxy.rules]]
+type = "domain_suffix"
+values = ["example.com"]
+outbound = "proxy"
+
+[proxy.engines.singbox]
+binary = "/usr/bin/sing-box"
+api_port = 9090
+api_secret_env = "PHI_API_SECRET"
+
+[proxy.engines.clash]
+enabled = false
+`,
+    );
+    const noSecrets = loadConfig({ configPath, resolveSecrets: false, env: { HOME: dir } });
+    expect(noSecrets.proxy.final).toBe("proxy");
+    expect(noSecrets.proxy.inbound).toEqual({
+      listen: "127.0.0.1",
+      mixedPort: 2080,
+      socksPort: undefined,
+      httpPort: undefined,
+      allowLan: false,
+    });
+    expect(noSecrets.proxy.nodes.map((n) => n.name)).toEqual(["ss", "vmess"]);
+    expect(noSecrets.proxy.nodes[0]?.password).toBeUndefined();
+    expect(noSecrets.proxy.nodes[1]?.uuid).toBeUndefined();
+    expect(noSecrets.proxy.engines).toEqual([
+      {
+        name: "singbox",
+        enabled: true,
+        binary: "/usr/bin/sing-box",
+        apiPort: 9090,
+        apiSecret: undefined,
+        apiSecretConfigured: true,
+      },
+    ]);
+
+    const resolved = loadConfig({ configPath, resolveSecrets: "proxy", env: { HOME: dir } });
+    expect(resolved.proxy.nodes[0]?.password).toBe("node-pass");
+    expect(resolved.proxy.nodes[1]).toMatchObject({
+      uuid: "node-uuid",
+      network: "ws",
+      path: "/ws",
+      tls: true,
+      security: "auto",
+      alterId: 0,
+    });
+    expect(resolved.proxy.engines[0]?.apiSecret).toBe("api-secret");
+    expect(resolved.proxy.groups[0]).toMatchObject({
+      name: "proxy",
+      type: "url-test",
+      interval: 120,
+    });
+    expect(resolved.proxy.rules).toEqual([
+      { type: "domain_suffix", values: ["example.com"], outbound: "proxy" },
+    ]);
+
+    writeFileSync(
+      configPath,
+      `
+[proxy.nodes.a]
+type = "vmess"
+server = "a.example.com"
+port = 443
+
+[proxy.groups.a]
+type = "select"
+proxies = ["a"]
+`,
+    );
+    expect(() => loadConfig({ configPath, env: { HOME: dir } })).toThrow(
+      "uuid_env or proxy.nodes.a.uuid_file",
+    );
+
+    writeFileSync(
+      configPath,
+      `
+[proxy.nodes.a]
+type = "socks"
+server = "a.example.com"
+port = 1080
+
+[proxy.groups.g]
+type = "select"
+proxies = ["missing"]
+`,
+    );
+    expect(() => loadConfig({ configPath, env: { HOME: dir } })).toThrow("unknown outbound");
+
+    writeFileSync(
+      configPath,
+      `
+[proxy.nodes.a]
+type = "socks"
+server = "a.example.com"
+port = 1080
+
+[proxy.groups.g1]
+type = "select"
+proxies = ["g2"]
+
+[proxy.groups.g2]
+type = "select"
+proxies = ["g1"]
+`,
+    );
+    expect(() => loadConfig({ configPath, env: { HOME: dir } })).toThrow("cycle");
+
+    writeFileSync(
+      configPath,
+      `
+[proxy.engines.xray]
+api_port = 9090
+`,
+    );
+    expect(() => loadConfig({ configPath, env: { HOME: dir } })).toThrow(
+      "api_port is not supported",
+    );
+  });
+
   test("parses listen addresses", () => {
     expect(parseListenAddress("127.0.0.1:8787")).toEqual({ host: "127.0.0.1", port: 8787 });
     expect(parseListenAddress("[::1]:8080")).toEqual({ host: "::1", port: 8080 });

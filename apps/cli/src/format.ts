@@ -68,3 +68,26 @@ export function formatOutput(
   if (format === "csv") return formatCsv(columns, rows);
   return formatTable(columns, rows);
 }
+
+export interface StatusLike {
+  name: string;
+  state: string;
+  pid?: number;
+  detail?: string;
+}
+
+export function printStatuses(statuses: StatusLike[], json = false): void {
+  if (json) {
+    console.log(JSON.stringify(statuses));
+    return;
+  }
+  const width = Math.max(...statuses.map((status) => status.name.length), 1);
+  for (const status of statuses) {
+    const suffix = status.pid !== undefined ? ` pid=${status.pid}` : "";
+    const detail = status.detail ? ` ${status.detail}` : "";
+    const color = status.state === "running" ? "32" : status.state === "stopped" ? "2" : "33";
+    console.log(
+      `${paint("1;32", status.name.padEnd(width))} ${paint(color, status.state)}${paint("2", suffix + detail)}`,
+    );
+  }
+}

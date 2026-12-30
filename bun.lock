@@ -19,6 +19,7 @@
       },
       "dependencies": {
         "@phi/mail": "workspace:*",
+        "@phi/proxy": "workspace:*",
         "@phi/shared": "workspace:*",
       },
     },
@@ -31,6 +32,13 @@
       },
       "devDependencies": {
         "@types/mailparser": "^3.9.0",
+      },
+    },
+    "apps/proxy": {
+      "name": "@phi/proxy",
+      "version": "0.1.0",
+      "dependencies": {
+        "@phi/shared": "workspace:*",
       },
     },
     "packages/shared": {
@@ -122,6 +130,8 @@
     "@phi/cli": ["@phi/cli@workspace:apps/cli"],
 
     "@phi/mail": ["@phi/mail@workspace:apps/mail"],
+
+    "@phi/proxy": ["@phi/proxy@workspace:apps/proxy"],
 
     "@phi/shared": ["@phi/shared@workspace:packages/shared"],
 
