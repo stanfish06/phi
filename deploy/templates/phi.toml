@@ -1,0 +1,44 @@
+# Example host config. Copy to ${XDG_CONFIG_HOME:-~/.config}/phi/phi.toml
+# and adjust. Secrets are referenced by environment variable or file name.
+
+[services.mail]
+enabled = true
+listen = "127.0.0.1:8787"
+# Required when listen is not a loopback address.
+# auth_token_env = "PHI_API_TOKEN"
+
+[mail.sources.personal-imap]
+type = "imap"
+host = "imap.example.com"
+port = 993
+tls = true
+mailbox = "INBOX"
+username = "me@example.com"
+password_env = "PHI_IMAP_PASSWORD"
+
+[mail.sources.phone-cn]
+type = "textbee"
+country = "CN"
+phone_number = "+8613800000000"
+device_id = "textbee-device-id"
+webhook_secret_env = "PHI_TEXTBEE_CN_SECRET"
+
+[proxy]
+default_engine = "sing-box"
+
+[proxy.engines.sing-box]
+enabled = true
+binary = "sing-box"
+
+[proxy.engines.clash]
+enabled = false
+# The clash adapter targets mihomo; point binary at clash only for legacy Clash.
+binary = "mihomo"
+
+[proxy.engines.xray]
+enabled = false
+binary = "xray"
+
+[proxy.engines.dae]
+enabled = false
+binary = "dae"

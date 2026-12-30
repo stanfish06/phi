@@ -1,0 +1,28 @@
+{
+  "name": "phi",
+  "langs": [
+    "en"
+  ],
+  "modules": [
+    {
+      "path": "apps/cli",
+      "stack": "Bun TypeScript"
+    },
+    {
+      "path": "apps/mail",
+      "stack": "Bun TypeScript"
+    },
+    {
+      "path": "apps/proxy",
+      "stack": "Bun TypeScript"
+    },
+    {
+      "path": "packages/shared",
+      "stack": "TypeScript"
+    },
+    {
+      "path": "deploy",
+      "stack": "Bun TypeScript"
+    }
+  ]
+}
