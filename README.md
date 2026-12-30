@@ -18,6 +18,7 @@ bun install
 - [Design decisions](./docs/design.md)
 - [Testing standard](./docs/testing.md)
 - [Database migrations](./docs/migrations.md)
+- [Proxy and VPN providers](./docs/proxy-providers.md)
 - [Email indexing and mu-compatible commands](./docs/mail-email.md)
 - [Phone message research and providers](./docs/mail-phone-messages.md)
 - [Cheap phone numbers by country and payment methods](./docs/phone.md)

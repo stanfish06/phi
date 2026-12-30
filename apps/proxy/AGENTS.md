@@ -2,7 +2,7 @@
 
 Owns one adapter per proxy engine (sing-box, clash, xray, dae): config rendering, validation, process start and stop, and health checks.
 
-Read `docs/architecture.md` (Modules, Flows, Failure handling, Security and permissions) and records D2 and D4 in `docs/design.md`. Read `.agents/skills/phi-proxy-engines/SKILL.md` before changing an adapter or engine configuration.
+Read `docs/architecture.md` (Modules, Flows, Failure handling, Security and permissions), D2/D4/D14 and `.agents/skills/phi-proxy-engines/SKILL.md` before adapter changes. Public provider pricing/compatibility: `docs/proxy-providers.md`.
 
 ## Layout
 
