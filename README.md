@@ -1,8 +1,7 @@
 # phi
 
-- proxy
 - phone/email
-- api
+- proxy
 
 ## Installation
 
