@@ -17,6 +17,7 @@ Each record states the context, the decision, the alternatives considered and th
 | D11 | CLI export to common formats with batch file/directory output | Printing only to stdout or requiring separate tools |
 | D12 | Online SQLite snapshots with local/SSH/S3 backup targets and one-off overrides | Manual file copies, WAL-unsafe copies or cloud-only backup tooling |
 | D13 | Versioned migration runner with explicit `phi migrate` status/apply and pre-migration snapshots | Ad-hoc schema checks inside open paths with no rollback path |
+| D14 | Shared proxy model with per-engine validation, explicit adapter limits and fake-engine tests | Duplicated engine-specific configs or silently dropping unsupported fields |
 
 ## D1. Use TypeScript on Bun across the monorepo
 
@@ -35,7 +36,7 @@ Consequences: One lockfile, one runtime, and shared types imported directly betw
 
 Context: The mail daemon and up to four proxy engines run as separate processes. Starting, stopping and checking them through separate tools or shell scripts would duplicate pid and status handling.
 
-Decision: `apps/cli` is the only user-facing control entrypoint. It provides `phi up [all|messages|email]`, `phi down [all|messages|email]`, `phi status [--watch]` (per-service status with optional continuous monitoring), `phi proxy start|stop|check`, and mail query commands. `apps/proxy` exposes adapter and supervision logic as a library used by the CLI. Daemon process state lives under the phi state directory.
+Decision: `apps/cli` is the only user-facing control entrypoint. It provides `phi up [all|mail|messages|email|proxy|ENGINE]`, `phi down` with the same targets, `phi status [--watch]` (mail and proxy statuses), `phi proxy start|stop|check`, and mail/backup commands. `apps/proxy` exposes adapter and supervision logic as a library used by the CLI. Daemon process state lives under the phi state directory.
 
 Alternatives:
 
@@ -61,7 +62,7 @@ Consequences: Backup is a file copy plus WAL checkpoint. The mail daemon and ema
 
 Context: sing-box, clash, xray and dae each have their own config format, validation command and control surface. They change on their own release cadence.
 
-Decision: Engines are external binaries found in `PATH` or configured in `phi.toml`. `apps/proxy` has one adapter per engine behind the shared `ProxyEngine` interface: render config from the shared model, validate, start, stop and check. `check` combines process liveness with an engine-specific probe.
+Decision: Engines are external binaries found in `PATH` or configured in `phi.toml`. `apps/proxy` has one adapter per engine behind the shared `ProxyEngine` interface in `packages/shared/src/proxy.ts`: render config from the shared model, validate with the engine binary before staging/spawning, start, stop and check. `check` combines process liveness with the configured API probe (sing-box/clash) or process liveness alone (xray/dae).
 
 Alternatives:
 
@@ -196,3 +197,20 @@ Alternatives:
 - Use an external migration framework: another dependency for a handful of ordered SQL migrations; the runner is ~100 lines.
 
 Consequences: Upgrades remain automatic for convenience, while operators can inspect, back up, apply and roll back deliberately. Migration 4 imports readable legacy files into `email_messages.raw`, drops rows whose files disappeared, copies IMAP identity and drops `email_imap_messages`; later migrations append to the ordered array and bump `PRAGMA user_version`. Tests cover ordering, idempotency, newer-schema rejection, `phi migrate --status/--dry-run/--backup`, and rollback via `backup restore`.
+
+
+## D14. Shared proxy model with per-engine validation, explicit adapter limits and fake-engine tests
+
+Context: sing-box, clash/mihomo, xray and dae have different config formats and command lines, but users configure one host through one `phi.toml`. Copying full engine configs into phi would not be unified; silently dropping fields an engine cannot represent produces configs that lie about routing or groups.
+
+Decision: Define one shared proxy model in `packages/shared/src/proxy.ts` and load it from `[proxy]`: `inbound` (`listen`, `mixed_port`, `socks_port`, `http_port`, `allow_lan`), `nodes` (`socks`, `http`, `shadowsocks`, `vmess`, `vless`, `trojan` with server/port/credentials/TLS/ws/grpc fields and `*_env`/`*_file` credentials), `groups` (`select`, `url-test`, `fallback` with ordered proxies, URL, interval, tolerance), `rules` (`domain`, `domain_suffix`, `ip_cidr` to a node/group/`direct`), `final`, and `[proxy.engines.<name>]` (`enabled`, `binary`, optional `api_port` and `api_secret_env/file`). Config validation resolves secrets in `"proxy"` mode, rejects unknown node fields, missing required credentials, duplicate/reserved names, unknown outbounds, group cycles and unsupported API probes. Adapters render and validate their engine's native config; validation runs against a temporary file before the final config is staged atomically with mode `0600`. `apps/proxy` supervises detached processes with pid/log files under `${XDG_STATE_HOME}/phi/<engine>/`, idempotent start/stop, stale pid cleanup, and `phi proxy start|stop|check`; `phi up/down/status` include selected engines and `proxy`.
+
+Adapter limits are explicit (validation errors, no silent drops): sing-box rejects `fallback` groups; clash/mihomo rejects grpc transport; xray rejects groups and `mixed_port`; dae rejects local inbound ports and grpc and maps domain rules to dae `domain(...)`. `api_port` is supported for sing-box/clash Clash-API `/version` probes with optional bearer secret; xray/dae use process liveness. Tests render all four adapters from the shared model and drive lifecycle/validation/up/status with fake engine executables; real engine binaries are not required in CI.
+
+Alternatives:
+
+- Separate per-engine config formats in `phi.toml`: duplicates node/group/rule definitions and breaks one-host switching.
+- Let adapters silently ignore unsupported fields: wrong routing/group behavior with no warning.
+- Require real binary installations in CI: unavailable across environments and slows tests; fake binaries verify validation/start/stop/pid/probe paths while render tests verify native config shapes.
+
+Consequences: Common setups (socks/http/ss/vmess/vless/trojan nodes, select/url-test/fallback where supported, domain/suffix/CIDR rules) work from one model across engines, with clear errors for engine-specific gaps. As engines evolve, adapter validation and render functions plus the skill reference stay the source of truth.

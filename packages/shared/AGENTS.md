@@ -10,6 +10,7 @@ Read `docs/architecture.md` (Contracts, Storage) and records D1, D3 and D4 in `d
 - src/phone.ts: E.164 line validation and sender normalization with libphonenumber-js.
 - src/mail-api.ts: message, query and health payload types for the mail REST API.
 - src/status.ts: `ServiceStatus` used by CLI lifecycle commands.
+- src/proxy.ts: shared proxy model and `ProxyEngine` interface consumed by `apps/proxy` and `apps/cli`.
 
 ## Rules
 

@@ -64,3 +64,32 @@ token_env = "PHI_GB_TOKEN"
 # prefix = "phi"
 # access_key_id_env = "PHI_R2_ACCESS_KEY_ID"
 # secret_access_key_env = "PHI_R2_SECRET_ACCESS_KEY"
+
+# Proxy engines (external binaries; shared model rendered per engine).
+# [proxy]
+# final = "proxy"
+#
+# [proxy.inbound]
+# listen = "127.0.0.1"
+# mixed_port = 2080
+#
+# [proxy.nodes.example]
+# type = "shadowsocks" # socks, http, shadowsocks, vmess, vless, trojan
+# server = "proxy.example.com"
+# port = 8388
+# method = "aes-256-gcm"
+# password_env = "PHI_PROXY_NODE_PASSWORD"
+#
+# [proxy.groups.proxy]
+# type = "select" # select, url-test, fallback
+# proxies = ["example", "direct"]
+#
+# [[proxy.rules]]
+# type = "domain_suffix"
+# values = ["example.com"]
+# outbound = "proxy"
+#
+# [proxy.engines.singbox]
+# binary = "sing-box" # default sing-box; clash default mihomo, xray, dae
+# api_port = 9090
+# api_secret_env = "PHI_PROXY_API_SECRET"

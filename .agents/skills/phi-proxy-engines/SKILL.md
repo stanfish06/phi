@@ -5,7 +5,14 @@ description: Configure and manage proxy engines sing-box, clash (mihomo), xray a
 
 # Proxy engines
 
-Engine binaries stay external (D4). `apps/proxy` has one adapter per engine implementing the `ProxyEngine` interface in `packages/shared/src/proxy.ts`: `renderConfig`, `start`, `stop`, `check`. Config sections and secret conventions are in `.agents/skills/phi-config/SKILL.md`.
+Engine binaries stay external (D4/D14). `apps/proxy` implements one adapter per engine behind `ProxyEngine` (`renderConfig`, `start`, `stop`, `check`) from `packages/shared/src/proxy.ts`; config/secret conventions are in `.agents/skills/phi-config/SKILL.md`.
+
+## Implemented shared model and CLI
+
+- `[proxy]` config: `final` (default first group/node/`direct`), `inbound` (`listen`, `mixed_port`, `socks_port`, `http_port`, `allow_lan`), `[proxy.nodes.<name>]` (`socks|http|shadowsocks|vmess|vless|trojan`, `server`, `port`, username, password/uuid via `*_env`/`*_file`, method, alter_id/security/flow, network tcp/ws/grpc, path, tls, skip_cert_verify, sni), `[proxy.groups.<name>]` (`select|url-test|fallback`, `proxies`, `url`, `interval`, `tolerance`), `[[proxy.rules]]` (`domain|domain_suffix|ip_cidr`, `values`, `outbound` node/group/`direct`), `[proxy.engines.<name>]` (`enabled`, `binary`, optional `api_port` + `api_secret_env`/`file` for singbox/clash).
+- CLI: `phi proxy start|stop|check [ENGINE...]`; `phi up/down [all|mail|messages|email|proxy|ENGINE...]`; `phi status` shows engines with mail services. `up` validates with the engine binary on a temp config, stages config mode `0600` under `${XDG_STATE_HOME}/phi/<engine>/`, spawns detached with pid/log beside it, stops at first failed engine; start is idempotent; check never mutates. Stop waits 5s then SIGKILL.
+- Limits are validation errors: sing-box rejects `fallback` groups; clash rejects grpc; xray rejects groups and `mixed_port`; dae rejects local inbound ports and grpc; process liveness only for xray/dae. API probe `/version` with optional bearer secret for singbox/clash when `api_port` set.
+- Files: `apps/proxy/src/engine.ts` (supervisor), `engines/{singbox,clash,xray,dae}.ts` (render + validate/run args), `registry.ts`; CLI `proxy-cli.ts`/`targets.ts`; tests `apps/proxy/src/proxy.test.ts`, `apps/cli/src/proxy.integration.test.ts` (fake engines; no real binaries required).
 
 ## Engine reference
 

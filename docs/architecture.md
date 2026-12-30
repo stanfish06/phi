@@ -8,7 +8,7 @@ phi is a local-first toolkit for one host, delivered as a TypeScript monorepo on
 
 - `apps/mail` receives phone (SMS) messages through token-authenticated webhooks, stores email raw blobs and parsed metadata directly in SQLite with a mu-compatible command set, pulls configured IMAP accounts through its built-in sync client, and serves a REST API for phone messages. Detailed email commands, IMAP config, export formats and tables are in `docs/mail-email.md`.
 - `apps/cli` is the single `phi` entrypoint: grouped, colorized help, one declarative `phi.toml`, mail daemon lifecycle and logs, structured `phi messages` queries, and `phi email` commands.
-- `apps/proxy` renders configs for and supervises the proxy engines sing-box, clash, xray and dae. This module is designed but not implemented yet.
+- `apps/proxy` renders configs for, validates and supervises the external proxy engines sing-box, clash/mihomo, xray and dae from one shared proxy model.
 
 phi does not include a web UI, multi-tenant hosting, in-process proxy protocol implementations, or remote deployment automation. Remote requirements are documented in `docs/deploy-remote.md`.
 
@@ -39,7 +39,7 @@ A line is a phone number plus a country and token. Any gateway that terminates t
 | --- | --- | --- |
 | `apps/cli/` | Bun TypeScript | `phi` entrypoint, grouped colored help, config resolution and `config` view, `up`/`down`/`status`/`logs`, `messages` query, `email` command dispatch, process supervisor |
 | `apps/mail/` | Bun TypeScript | webhook ingress, phone payload adapters, REST API, SQLite schema, SQLite email storage/query/operations, IMAP client/sync loop, database writes |
-| `apps/proxy/` | Bun TypeScript | one adapter per proxy engine: config rendering, start, stop, check; engine-specific config validation (planned) |
+| `apps/proxy/` | Bun TypeScript | one adapter per proxy engine: config rendering, validation with the engine binary, detached process supervision, pid/log handling and API/process checks |
 | `packages/shared/` | TypeScript | `phi.toml` schema and loader, E.164 normalization, REST payload types, service status types |
 | `deploy/` | Bun TypeScript | local setup scripts and config templates, remote deployment requirements |
 
@@ -52,7 +52,8 @@ Every value crossing a process or package boundary is typed once in `packages/sh
 | `phi.toml` schema (service listen address, auth token reference, phone line sources, IMAP accounts) | `packages/shared/src/config.ts` | `apps/cli`, `apps/mail` |
 | REST routes and JSON payloads for health, messages and ingest responses | `packages/shared/src/mail-api.ts` | `apps/mail` server, API clients |
 | Email query/field definitions and mu-style query parser | `apps/mail/src/email/{fields,query}.ts` | `apps/cli/src/email-cli.ts` |
-| `ProxyEngine` interface: `renderConfig`, `start`, `stop`, `check` | packages/shared/src/proxy.ts (planned) | `apps/proxy`, `apps/cli` supervisor (planned) |
+| `ProxyEngine` interface and shared proxy model (`renderConfig`, `start`, `stop`, `check`) | `packages/shared/src/proxy.ts` | `apps/proxy`, `apps/cli` |
+| `[proxy]` config schema: inbound, nodes, groups, rules, engines | `packages/shared/src/config.ts` | `apps/proxy`, `apps/cli` |
 | `ServiceStatus`: `running`, `stopped`, `unhealthy` with optional `pid` and `detail` | `packages/shared/src/status.ts` | `apps/cli` |
 
 ## Storage
@@ -155,7 +156,9 @@ sequenceDiagram
     end
 ```
 
-Proxy engine lifecycle is described in `docs/design.md` D4 and `.agents/skills/phi-proxy-engines/SKILL.md`; the CLI integration lands with `apps/proxy`.
+### Proxy engine lifecycle
+
+`phi proxy start [ENGINE...]` loads `phi.toml` in `resolveSecrets:"proxy"` mode, renders the shared proxy model to the engine's native config, runs the engine's own validation command against a temporary file, stages the config atomically with mode `0600` under `${XDG_STATE_HOME}/phi/<engine>/`, spawns the engine detached with its log beside the pid file, and records the pid. Already running engines are idempotent. `check` combines pid liveness with the Clash API `/version` probe when `api_port` is configured (sing-box/clash, bearer `api_secret` when set); xray/dae check process liveness. `stop` sends SIGTERM then SIGKILL after 5s and removes the pid file. `phi up proxy`/`phi up ENGINE` start enabled engines (mail first when selected, stopping at the first failed engine and reporting what started); `phi up all` includes enabled engines; `phi down proxy`/`ENGINE` stop them; `phi status` lists each engine alongside messages/email. See D4/D14 and `.agents/skills/phi-proxy-engines/SKILL.md`.
 
 ## Security and permissions
 
@@ -165,7 +168,7 @@ phi runs as a single local user. Data and state directories are created with mod
 - Each phone source requires its own token from `token_env` or `token_file`; comparisons hash both values and use a timing-safe compare. The token may be sent as `Authorization: Bearer`, `X-Phi-Token`, or `?token=` because iOS forwarding apps such as Fwrd only let the user configure the URL.
 - `phi.toml` names environment variables or file paths, never secret values. Config loading runs in both CLI and daemon; both reject missing or empty secrets before starting. A `.env` next to the selected config file (`~/.config/phi/.env` by default) supplies variables not already set in the process environment; process env always wins and `.env` should be mode `0600`.
 - Webhook bodies are capped at 1 MiB and must be valid JSON or form encoding; invalid payloads return 400 and are not stored. Structured logs record source, message id and dedupe status without message bodies.
-- Engine processes that need TUN or privileged ports (dae, sing-box TUN) will need root or `CAP_NET_ADMIN`; phi reports missing capabilities instead of elevating privileges.
+- Engine processes that need TUN or privileged ports (dae, sing-box TUN) need root or `CAP_NET_ADMIN`; phi never elevates privileges. Engine binaries stay external (resolved from `binary` or `PATH`), generated configs/logs/pids live under the state directory with mode `0600`/`0700`, and proxy node/API credentials address via `*_env`/`*_file`/`.env` and are redacted in `phi config`.
 
 ## Observability
 
@@ -198,7 +201,7 @@ Operators ask: is the mail daemon up, what lines are configured, and which phone
 
 1. Which specialized phone adapters follow the generic `webhook` source: SMS Gateway for Android, Textbee, Twilio/Telnyx/Plivo inbound webhooks, or serial modem AT Gateway? Provider coverage is in `docs/mail-phone-messages.md`.
 2. When do MMS attachments, RCS bridges and iMessage bridges enter the schema, and should attachments live in SQLite blobs or files under the data directory?
-3. Which proxy engine is implemented first, and how much of each engine's config surface should the shared model expose in the first version?
+3. Which additional proxy node types (wireguard/tuic/hysteria2), routing matchers (process/geosite/geoip) and engine-specific overrides should the shared model expose beyond the current socks/http/ss/vmess/vless/trojan, domain/domain_suffix/ip_cidr subset?
 4. Which remote transport should be built once local flows work: SSH plus systemd units, or a container image?
 5. What auth model should a non-loopback REST API use beyond a static bearer token?
 6. When should IMAP sync push local move/flag changes and delete remotely expunged messages, and when is OAuth2/XOAUTH2 added for accounts without app passwords?
