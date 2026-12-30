@@ -120,6 +120,7 @@ All commands accept `--config PATH` or read `PHI_CONFIG`, defaulting to `~/.conf
 - [Design decisions](./docs/design.md)
 - [Testing standard](./docs/testing.md)
 - [Phone message research and providers](./docs/mail-phone-messages.md)
+- [Cheap phone numbers by country](./docs/phone.md)
 - [Remote deployment requirements](./docs/deploy-remote.md)
 - [phi.toml template](./deploy/templates/phi.toml)
 

@@ -2,7 +2,7 @@
 
 Owns phone message webhook ingress, payload adapters, the REST API and every write to the SQLite message database.
 
-Read `docs/architecture.md` (Storage, Flows, Contracts, Security and permissions) and records D3 and D6 in `docs/design.md`. Read `docs/mail-phone-messages.md` (Recommendation, Multi-country model) before phone-message work. Read `.agents/skills/phi-mail/SKILL.md` for source and query conventions and `.agents/skills/phi-phone-messages/SKILL.md` for phone source configuration.
+Read `docs/architecture.md` (Storage, Flows, Security and permissions) and records D3 and D6 in `docs/design.md`. Read `docs/mail-phone-messages.md` (Recommendation, Multi-country model) before phone-message work. Read `docs/phone.md` (Country options) for cheap per-country number routes. Read `.agents/skills/phi-mail/SKILL.md` for source and query conventions and `.agents/skills/phi-phone-messages/SKILL.md` for phone source configuration.
 
 ## Layout
 

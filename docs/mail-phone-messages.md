@@ -94,6 +94,8 @@ Multi-country deployment:
 
 ## Provider matrix
 
+Cheap per-country number routes and activation prices are in `docs/phone.md`.
+
 ### Global CPaaS
 
 | Provider | Coverage and fit | Inbound mechanism | Notes |
