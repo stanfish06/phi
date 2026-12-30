@@ -301,7 +301,7 @@ describe("phi CLI email workflow", () => {
     const help = await runCli(["--help"], env);
     expect(help.code).toBe(0);
     expect(help.stdout).toContain("Email:");
-    expect(help.stdout).toContain("messages [QUERY]");
+    expect(help.stdout).toContain("messages find [QUERY]");
     expect(help.stdout).toContain("Config:");
     const helpFind = await runCli(["email", "find", "--help"], env);
     expect(helpFind.code).toBe(0);

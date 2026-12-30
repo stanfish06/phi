@@ -21,7 +21,13 @@ const GROUPS: Array<{ title: string; commands: Row[] }> = [
   },
   {
     title: "Messages",
-    commands: [["messages [QUERY]", "Search and list stored phone messages"]],
+    commands: [
+      ["messages find [QUERY]", "Search and list stored phone messages"],
+      ["messages view ID...", "Render stored phone messages"],
+      ["messages export [ID|QUERY]", "Export phone messages as txt, md, json, jsonl or csv"],
+      ["messages info [TOPIC]", "Show message store or source/line counts"],
+      ["messages remove ID...", "Delete stored phone messages"],
+    ],
   },
   {
     title: "Email",
@@ -111,9 +117,21 @@ const HELP: Record<string, CommandHelp> = {
     examples: ["logs --lines 100"],
   },
   messages: {
+    usage: "<find|view|export|info|remove> ... [--config PATH]",
+    description:
+      "Phone message commands. Bare `phi messages [QUERY] [options]` is a compatibility alias for `phi messages find`.",
+    flags: [],
+    examples: [
+      'messages find "verification code"',
+      "messages view 42",
+      "messages export --source us-line --format md --output messages.md",
+      "messages info sources",
+    ],
+  },
+  "messages find": {
     usage: "[QUERY] [OPTIONS]",
     description:
-      "Query stored phone messages with structured filters, full-text search and output formats.",
+      "Query stored phone messages with structured filters, full-text search and output formats. Bare `phi messages [QUERY]` calls this.",
     flags: [
       ["-s, --source NAME", "Filter by configured line source"],
       ["--country CC", "Filter by ISO country code"],
@@ -123,9 +141,57 @@ const HELP: Record<string, CommandHelp> = {
       ["-n, --limit N", "Page size (default 50, max 500)"],
       ["--offset N", "Page offset"],
       ["-o, --format FORMAT", "table (default), json, csv, md or txt"],
-      ["--output FILE", "Write the exported result to a file"],
+      ["--output FILE", "Write the result to a file"],
     ],
-    examples: ['messages "verification code"', "messages --source twilio-us --format json"],
+    examples: [
+      'messages find "verification code"',
+      "messages find --source twilio-us --format json",
+    ],
+  },
+  "messages view": {
+    usage: "ID... [--format plain|md|json] [--raw] [--output FILE]",
+    description:
+      "Render one or more stored phone messages by id; --raw prints the stored webhook payload JSON.",
+    flags: [
+      ["-f, --format FORMAT", "plain (default), md or json"],
+      ["--raw", "Print raw webhook payload JSON"],
+      ["--output FILE", "Write rendered output to a file"],
+    ],
+    examples: ["messages view 1", "messages view 1 2 --format json"],
+  },
+  "messages export": {
+    usage: "[ID|QUERY]... [OPTIONS]",
+    description:
+      "Export selected ids or all messages matching a query. Formats: txt, md, json, jsonl, csv. --output DIR/ or --split writes one file per message (txt/md/json).",
+    flags: [
+      ["-f, --format FORMAT", "txt (default), md, json, jsonl or csv"],
+      ["-o, --output PATH", "Output file, directory ending /, or - for stdout"],
+      ["--split", "Write one file per message into output directory"],
+      ["-s, --source NAME", "Filter by source"],
+      ["--country CC", "Filter by country"],
+      ["--from NUMBER", "Filter by sender"],
+      ["--since TIME", "Lower time bound"],
+      ["--until TIME", "Upper time bound"],
+      ["--limit N", "Maximum messages (default all pages)"],
+      ["--offset N", "Page offset"],
+      ["--quiet", "Suppress wrote summary"],
+    ],
+    examples: [
+      "messages export 42 --format txt --output message.txt",
+      "messages export --source us-line --format md --output ./out/",
+    ],
+  },
+  "messages info": {
+    usage: "[store|sources|lines] [--output FILE]",
+    description: "Show database path, message/line counts, or per-source line counts.",
+    flags: [["--output FILE", "Write the info output to a file"]],
+    examples: ["messages info store", "messages info sources"],
+  },
+  "messages remove": {
+    usage: "ID...",
+    description: "Delete stored phone messages by numeric id (FTS triggers update automatically).",
+    flags: [],
+    examples: ["messages remove 42"],
   },
   "email init": {
     usage: "[--personal-address ADDR]... [--ignored-address ADDR]... [--reinit]",

@@ -100,7 +100,7 @@ describe("CLI formatting and help", () => {
     expect(plain).toContain("Messages:");
     expect(plain).toContain("Email:");
     expect(plain).toContain("Config:");
-    expect(plain).toContain("messages [QUERY]");
+    expect(plain).toContain("messages find [QUERY]");
     expect(plain).toContain("email find [QUERY]");
     expect(plain).toContain("email sync [ACCOUNT]");
     expect(plain).toContain("config");

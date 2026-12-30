@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -202,6 +202,119 @@ token_env = "PHI_TEST_CN_TOKEN"
       );
       expect(txtExport.code).toBe(0);
       expect(readFileSync(txtFile, "utf8")).toContain("Your code is 445566");
+
+      const usId = usBody.items[0]?.id as number;
+      const cnId = cnBody.items[0]?.id as number;
+      expect(usId).toBeNumber();
+      expect(cnId).toBeNumber();
+
+      const foundSubcommand = await runCli(
+        ["messages", "find", "--source", "us-line", "--format", "json", ...configArgs],
+        env,
+      );
+      expect(foundSubcommand.code).toBe(0);
+      expect(
+        (JSON.parse(foundSubcommand.stdout) as { items: Array<Record<string, unknown>> }).items[0]
+          ?.body,
+      ).toBe("Your code is 445566");
+
+      const view = await runCli(["messages", "view", String(usId), ...configArgs], env);
+      expect(view.code).toBe(0);
+      expect(view.stdout).toContain("From: +12025550100");
+      expect(view.stdout).toContain("Source: us-line (US)");
+      expect(view.stdout).toContain("Your code is 445566");
+
+      const viewJson = await runCli(
+        ["messages", "view", String(usId), "--format", "json", ...configArgs],
+        env,
+      );
+      expect(viewJson.code).toBe(0);
+      expect(JSON.parse(viewJson.stdout)).toMatchObject({
+        id: usId,
+        source: "us-line",
+        body: "Your code is 445566",
+      });
+
+      const rawView = await runCli(["messages", "view", String(usId), "--raw", ...configArgs], env);
+      expect(rawView.code).toBe(0);
+      expect(rawView.stdout).toContain("Your code is 445566");
+
+      const exportedOne = path.join(dir, "message-export.json");
+      const exportOne = await runCli(
+        [
+          "messages",
+          "export",
+          String(usId),
+          "--format",
+          "json",
+          "--output",
+          exportedOne,
+          ...configArgs,
+        ],
+        env,
+      );
+      expect(exportOne.code).toBe(0);
+      expect(JSON.parse(readFileSync(exportedOne, "utf8"))).toMatchObject({
+        id: usId,
+        source: "us-line",
+        body: "Your code is 445566",
+      });
+
+      const exportBatchFile = path.join(dir, "batch-export.json");
+      const exportBatch = await runCli(
+        [
+          "messages",
+          "export",
+          "--format",
+          "json",
+          "--limit",
+          "2",
+          "--output",
+          exportBatchFile,
+          ...configArgs,
+        ],
+        env,
+      );
+      expect(exportBatch.code).toBe(0);
+      expect(JSON.parse(readFileSync(exportBatchFile, "utf8"))).toHaveLength(2);
+
+      const splitDir = path.join(dir, "split");
+      const splitExport = await runCli(
+        [
+          "messages",
+          "export",
+          "--source",
+          "us-line",
+          "--format",
+          "txt",
+          "--output",
+          `${splitDir}/`,
+          ...configArgs,
+        ],
+        env,
+      );
+      expect(splitExport.code).toBe(0);
+      expect(readdirSync(splitDir)).toHaveLength(1);
+      expect(
+        readFileSync(path.join(splitDir, readdirSync(splitDir)[0] as string), "utf8"),
+      ).toContain("Your code is 445566");
+
+      const infoStore = await runCli(["messages", "info", ...configArgs], env);
+      expect(infoStore.code).toBe(0);
+      expect(infoStore.stdout).toContain("messages: 2");
+      const infoSources = await runCli(["messages", "info", "sources", ...configArgs], env);
+      expect(infoSources.code).toBe(0);
+      expect(infoSources.stdout).toContain("us-line");
+      expect(infoSources.stdout).toContain("cn-line");
+
+      const removed = await runCli(["messages", "remove", String(cnId), ...configArgs], env);
+      expect(removed.code).toBe(0);
+      expect(removed.stdout).toContain("removed 1");
+      const afterRemove = await runCli(
+        ["messages", "find", "--source", "cn-line", "--format", "json", ...configArgs],
+        env,
+      );
+      expect((JSON.parse(afterRemove.stdout) as { items: unknown[] }).items).toHaveLength(0);
 
       const statusJson = await runCli(["status", "--json", ...configArgs], env);
       expect(statusJson.code).toBe(0);
