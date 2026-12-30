@@ -18,6 +18,7 @@
         "phi": "./src/index.ts",
       },
       "dependencies": {
+        "@phi/mail": "workspace:*",
         "@phi/shared": "workspace:*",
       },
     },

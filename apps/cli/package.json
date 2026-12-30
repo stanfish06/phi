@@ -2,11 +2,12 @@
   "name": "@phi/cli",
   "version": "0.1.0",
   "private": true,
-  "type": "module",
   "bin": {
     "phi": "./src/index.ts"
   },
+  "type": "module",
   "dependencies": {
+    "@phi/mail": "workspace:*",
     "@phi/shared": "workspace:*"
   }
 }
