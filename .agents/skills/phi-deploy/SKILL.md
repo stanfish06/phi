@@ -12,7 +12,7 @@ Local setup is the current target; remote deployment is a documented requirement
 Prerequisites: Bun (version pinned by the repo once packages exist) and the proxy engine binaries enabled in `phi.toml`.
 
 1. Put `phi.toml` at `${XDG_CONFIG_HOME:-~/.config}/phi/phi.toml`. Start from `deploy/templates/phi.toml`.
-2. Provide secrets through the environment variables or `0600` files named in the config.
+2. Provide secrets through process environment variables, a `0600` `.env` next to `phi.toml` (fallback for unset vars), or `0600` files named in the config.
 3. Run `phi up`; it validates the whole config before starting the mail daemon and enabled engines.
 4. Verify with `phi status` and `phi proxy check <engine>`.
 5. Stop with `phi down`; state and logs stay under `${XDG_STATE_HOME:-~/.local/state}/phi/`.

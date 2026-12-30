@@ -80,7 +80,7 @@ folders = ["INBOX"]                    # default ["INBOX"]
 poll_interval_seconds = 60             # daemon poll interval, 5..86400
 ```
 
-`maildir` is accepted as a legacy alias for `folder_prefix`; it is a logical label prefix, not a filesystem directory. `password_env` and `password_file` are mutually exclusive and secret files resolve relative to the config directory. Gmail requires IMAP enabled, 2-Step Verification and an App Password (16 characters without spaces); OAuth2/XOAUTH2 is not implemented.
+`maildir` is accepted as a legacy alias for `folder_prefix`; it is a logical label prefix, not a filesystem directory. `password_env` and `password_file` are mutually exclusive and secret files resolve relative to the config directory; `password_env` can be set in `~/.config/phi/.env` when not exported in the process environment. Gmail requires IMAP enabled, 2-Step Verification and an App Password (16 characters without spaces); OAuth2/XOAUTH2 is not implemented.
 
 Gmail setup:
 

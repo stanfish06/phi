@@ -2,7 +2,7 @@
 
 Owns phone message webhook ingress, payload adapters, the REST API, SQLite email storage/query/operations and every write to the phi database.
 
-Read `docs/architecture.md` (Storage), records D3, D6, D7, D9, D10 in `docs/design.md`, and `docs/mail-email.md` (IMAP sync, Storage, Export) before email. Phone/email conventions: `.agents/skills/phi-mail/SKILL.md`, `.agents/skills/phi-email/SKILL.md`, `.agents/skills/phi-phone-messages/SKILL.md`.
+Read `docs/architecture.md` (Storage), design records D3/D6/D7/D9/D10 and `docs/mail-email.md` (IMAP sync, Storage) before email. Phone/email conventions: `.agents/skills/phi-mail/SKILL.md`, `.agents/skills/phi-email/SKILL.md`, `.agents/skills/phi-phone-messages/SKILL.md`.
 
 ## Layout
 

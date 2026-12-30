@@ -1,5 +1,7 @@
 # Copy to ${XDG_CONFIG_HOME:-~/.config}/phi/phi.toml and adjust.
-# Secrets are referenced by environment variable or file name.
+# Secrets are referenced by environment variable or file name. Variables not
+# set in the process environment are read from .env next to phi.toml
+# (mode 0600).
 
 [services.mail]
 enabled = true

@@ -230,6 +230,58 @@ username = "x"
     );
   });
 
+  test("reads env secrets from .env next to config when process env is unset", () => {
+    const dir = tempDir();
+    const configPath = path.join(dir, "phi.toml");
+    writeFileSync(
+      configPath,
+      `
+[services.mail]
+auth_token_env = "PHI_API_TOKEN"
+
+[mail.sources.us-line]
+country = "US"
+phone_number = "+12025550123"
+token_env = "PHI_US_TOKEN"
+
+[mail.accounts.gmail]
+host = "imap.gmail.com"
+username = "me@gmail.com"
+password_env = "PHI_GMAIL_PASSWORD"
+`,
+    );
+    writeFileSync(
+      path.join(dir, ".env"),
+      [
+        "# local secrets",
+        "PHI_US_TOKEN=dotenv-us",
+        'export PHI_API_TOKEN="api-dotenv" # inline comment',
+        "PHI_GMAIL_PASSWORD='app password from dotenv'",
+        "PHI_OVERRIDE_TEST=from-dotenv",
+      ].join("\n"),
+    );
+    const config = loadConfig({
+      configPath,
+      env: { HOME: dir, PHI_API_TOKEN: "process-api", PHI_UNUSED: "ignored" },
+    });
+    expect(config.mail.authToken).toBe("process-api");
+    expect(config.mail.sources[0]?.token).toBe("dotenv-us");
+    expect(config.mail.accounts[0]?.password).toBe("app password from dotenv");
+
+    const accountsOnly = loadConfig({
+      configPath,
+      resolveSecrets: "accounts",
+      env: { HOME: dir },
+    });
+    expect(accountsOnly.mail.accounts[0]?.password).toBe("app password from dotenv");
+    expect(accountsOnly.mail.sources[0]?.token).toBe("");
+
+    writeFileSync(path.join(dir, ".env"), "NOT VALID LINE\n");
+    expect(() => loadConfig({ configPath, env: { HOME: dir } })).toThrow(".env:1");
+    writeFileSync(path.join(dir, ".env"), 'PHI_US_TOKEN="unterminated\n');
+    expect(() => loadConfig({ configPath, env: { HOME: dir } })).toThrow("unterminated");
+  });
+
   test("parses listen addresses", () => {
     expect(parseListenAddress("127.0.0.1:8787")).toEqual({ host: "127.0.0.1", port: 8787 });
     expect(parseListenAddress("[::1]:8080")).toEqual({ host: "::1", port: 8080 });

@@ -4,6 +4,7 @@ import path from "node:path";
 import { Schema } from "effect";
 import type { CountryCode } from "libphonenumber-js";
 import { normalizeCountry, parseE164PhoneNumber } from "./phone";
+import { loadDotEnvFile } from "./dotenv";
 
 const SourceSchema = Schema.Struct({
   type: Schema.optional(Schema.Literals(["webhook"])),
@@ -215,15 +216,19 @@ export function decodeRawConfig(raw: unknown): Schema.Schema.Type<typeof RawConf
 }
 
 export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
-  const env = options.env ?? process.env;
+  const processEnv = options.env ?? process.env;
   const cwd = options.cwd ?? process.cwd();
-  const defaults = getPhiPaths(env);
-  const selectedPath = options.configPath ?? env.PHI_CONFIG ?? defaults.configPath;
+  const defaults = getPhiPaths(processEnv);
+  const selectedPath = options.configPath ?? processEnv.PHI_CONFIG ?? defaults.configPath;
   const configPath = path.resolve(cwd, expandHome(selectedPath));
   const configExists = existsSync(configPath) && statSync(configPath).isFile();
   const raw: unknown = configExists ? Bun.TOML.parse(readFileSync(configPath, "utf8")) : {};
   const parsed = decodeRawConfig(raw);
   const baseDir = path.dirname(configPath);
+  const env: Record<string, string | undefined> = { ...loadDotEnvFile(path.join(baseDir, ".env")) };
+  for (const [key, value] of Object.entries(processEnv)) {
+    if (value !== undefined) env[key] = value;
+  }
 
   const mailService = parsed.services?.mail;
   const listen = parseListenAddress(mailService?.listen ?? "127.0.0.1:8787");

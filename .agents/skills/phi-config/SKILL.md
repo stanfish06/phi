@@ -12,6 +12,7 @@ One `phi.toml` per host declares the mail service and phone line sources. The sc
 | Item | Path |
 | --- | --- |
 | Config | `${XDG_CONFIG_HOME:-~/.config}/phi/phi.toml` |
+| Local env file | `${XDG_CONFIG_HOME:-~/.config}/phi/.env` (next to the selected config) |
 | Message + email database | `${XDG_DATA_HOME:-~/.local/share}/phi/phi.db` |
 | Runtime state (pid and log) | `${XDG_STATE_HOME:-~/.local/state}/phi/` |
 | Mail log | `${XDG_STATE_HOME:-~/.local/state}/phi/mail.log` |
@@ -21,10 +22,11 @@ Directories are created with mode `0700`, data and state files with `0600`. Test
 ## Rules
 
 - TOML only. Secrets never appear inline: use `<field>_env` to name an environment variable or `<field>_file` to name a `0600` file. Setting both is an error.
+- `loadConfig` fills unset env vars from `.env` next to the config (process env wins); `KEY=VALUE`/optional `export`/`#` comments/quotes, mode `0600`; malformed lines fail loading.
 - `phi up` loads and validates the entire file before spawning the mail daemon; the daemon repeats validation on start.
 - `services.mail.listen` defaults to `127.0.0.1:8787`. Any non-loopback host requires `services.mail.auth_token_env` or `services.mail.auth_token_file`.
 - Phone line `country` must be a libphonenumber-js supported ISO code; `phone_number` must be a valid E.164 number.
-- `loadConfig({resolveSecrets})` accepts `true` (all secrets), `false` (none) or `"accounts"` (IMAP account passwords only, used by `phi email sync`). CLI `email`/`messages`/`config` commands use `false` so local inspection works without secret env vars, while `phi up` and the daemon resolve every secret; non-loopback auth enforcement runs only when all secrets are resolved.
+- `loadConfig({resolveSecrets})` accepts `true`, `false`, `"accounts"` (used by `phi email sync`), `"remote"` or `"backup"`. `.env` merges into the effective env before resolution. CLI `email`/`messages`/`config` commands use `false` so local inspection works without secret env vars, while `phi up` and the daemon resolve every secret; non-loopback auth enforcement runs only when all secrets are resolved.
 - Email settings (personal/ignored addresses, parser limits) live in SQLite via `phi email init`; there is no `--maildir` root and email data is stored only in the database (D10).
 - Adding an option means changing the schema in `packages/shared/src/config.ts`, consuming it in the owning module, updating this example and the Contracts table in `docs/architecture.md`.
 

@@ -39,7 +39,7 @@ When remote automation is built, a deploy must do the following on the target ho
 1. Create the service user and the config, data and state directories with the permissions above when missing.
 2. Place the `phi.toml` and artifacts; refuse to overwrite an existing config without an explicit flag.
 3. Install systemd units for the mail daemon and each enabled proxy engine. Unit names, arguments and stop signals match the native lifecycle: `systemctl start`, `stop` and `is-active` map to `phi up`, `phi proxy stop` and `phi proxy check`.
-4. Provide secrets through a `0600` environment file, not unit file literals.
+4. Provide secrets through a `0600` `.env` next to `phi.toml` or an `EnvironmentFile`, not unit file literals.
 5. Verify the deployment with: `phi status` all services running, `GET /health` returning `ok`, `systemctl status` clean, and proxy check passing for each enabled engine.
 
 The transport for this contract is an open question in `docs/architecture.md`: SSH plus systemd unit installation, or a container image that runs the same processes. Either choice keeps `phi.toml` and the storage layout identical to local.

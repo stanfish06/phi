@@ -37,7 +37,7 @@ A core flow is any flow in the end-to-end table below.
 | Legacy migration | Opening a schema v3 database imports existing `path` files into `raw` blobs, rewrites paths to `db://email/<id>`, copies IMAP identity, drops rows whose files are missing and drops `email_imap_messages` |
 | CLI help and formatting | `phi --help` prints grouped Services/Messages/Email/Config sections with ANSI codes only on a TTY; `phi email find --help` prints command usage, flags and examples; `NO_COLOR` removes ANSI styling |
 | Declarative bring-up | `phi up messages` starts only the messages component, `phi status` reports `messages running`/`email stopped`, `status --watch` refreshes until SIGINT, `phi up all` adds email, `phi down messages` restarts with remaining services, `phi down all` stops the daemon, `phi status --json` returns a ServiceStatus array, `phi logs` contains startup |
-| Invalid config rejection | Config unit tests reject missing secrets, invalid countries, invalid E.164 numbers and non-loopback listen addresses without an auth token; server tests reject bad payloads, unknown sources and wrong tokens |
+| Invalid config rejection | Config unit tests reject missing secrets, invalid countries, invalid E.164 numbers, malformed `.env` lines and non-loopback listen addresses without an auth token; config tests verify `.env` fallback with process-env precedence; server tests reject bad payloads, unknown sources and wrong tokens |
 | Proxy engine lifecycle (planned) | For each installed engine binary, `phi proxy start` yields a running process, `phi proxy check` passes, and `phi proxy stop` leaves no process |
 
 ## Environment

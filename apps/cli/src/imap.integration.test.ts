@@ -145,12 +145,12 @@ folders = ["INBOX"]
 poll_interval_seconds = 5
 `,
     );
+    writeFileSync(path.join(dir, ".env"), "PHI_TEST_GMAIL_PASSWORD=app-password\n");
     const env = {
       HOME: home,
       XDG_CONFIG_HOME: path.join(home, ".config"),
       XDG_DATA_HOME: path.join(home, ".local", "share"),
       XDG_STATE_HOME: path.join(home, ".local", "state"),
-      PHI_TEST_GMAIL_PASSWORD: "app-password",
       NO_COLOR: "1",
     };
     const cfg = ["--config", configPath];

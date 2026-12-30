@@ -62,6 +62,7 @@ Every value crossing a process or package boundary is typed once in `packages/sh
 | Message database | `${XDG_DATA_HOME:-~/.local/share}/phi/phi.db` | `apps/mail` only | kept until the user deletes messages or the file |
 | Runtime state: mail pid and log | `${XDG_STATE_HOME:-~/.local/state}/phi/` | `apps/cli` supervisor and `apps/mail` | pid file removed on stop; log appended |
 | Declarative config | `${XDG_CONFIG_HOME:-~/.config}/phi/phi.toml` | user | not managed by phi |
+| Local env secrets | `${XDG_CONFIG_HOME:-~/.config}/phi/.env` (`0600`) | user | read as fallback for unset process env vars |
 
 The message database uses SQLite in WAL mode with a 5 second busy timeout. Tables:
 
@@ -156,7 +157,7 @@ phi runs as a single local user. Data and state directories are created with mod
 
 - The REST API and webhook routes bind `127.0.0.1` by default. Any non-loopback `services.mail.listen` requires `services.mail.auth_token_env` or `auth_token_file`, which protects `/health` and `/messages` with a bearer token; remote lines should reach the webhook path through a TLS reverse proxy or SSH tunnel as described in `docs/deploy-remote.md`.
 - Each phone source requires its own token from `token_env` or `token_file`; comparisons hash both values and use a timing-safe compare. The token may be sent as `Authorization: Bearer`, `X-Phi-Token`, or `?token=` because iOS forwarding apps such as Fwrd only let the user configure the URL.
-- `phi.toml` names environment variables or file paths, never secret values. Config loading runs in both CLI and daemon; both reject missing or empty secrets before starting.
+- `phi.toml` names environment variables or file paths, never secret values. Config loading runs in both CLI and daemon; both reject missing or empty secrets before starting. A `.env` next to the selected config file (`~/.config/phi/.env` by default) supplies variables not already set in the process environment; process env always wins and `.env` should be mode `0600`.
 - Webhook bodies are capped at 1 MiB and must be valid JSON or form encoding; invalid payloads return 400 and are not stored. Structured logs record source, message id and dedupe status without message bodies.
 - Engine processes that need TUN or privileged ports (dae, sing-box TUN) will need root or `CAP_NET_ADMIN`; phi reports missing capabilities instead of elevating privileges.
 
