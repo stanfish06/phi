@@ -101,7 +101,7 @@ sequenceDiagram
 
 ### Message query
 
-The REST API and the CLI read the same database. The API is the path for network callers and JSON pages; `phi messages` is the local structured query path and prints table, JSON or CSV. Raw SQL is not wrapped by the CLI: `phi config` prints the file path for `sqlite3`.
+The REST API and the CLI read the same database. The API is the path for network callers and JSON pages; `phi messages` is the local command tree: `find` (search/list; bare `phi messages [QUERY]` aliases it), `view ID...` (print message headers/body, `--raw` for stored webhook payload), `export [ID|QUERY]` (txt/md/json/jsonl/csv, `--output FILE`, directory/`--split` per-message files), `info [store|sources|lines]`, and `remove ID...` (delete stored messages; FTS triggers update). Raw SQL is not wrapped by the CLI: `phi config` prints the file path for `sqlite3`.
 
 ```mermaid
 sequenceDiagram
@@ -177,7 +177,7 @@ Operators ask: is the mail daemon up, what lines are configured, and which phone
 - `phi status` prints one row per service (`messages`, `email`) with state, pid and detail: listen URL/source count for messages; account names and last sync/error from `email_imap_folders` for email. `--json` returns a `ServiceStatus[]` array; `--watch`/`--monitor` loops until interrupted (`--interval N`, default 2). It makes no network calls.
 - `phi logs --lines N` prints the tail of `${XDG_STATE_HOME}/phi/mail.log`.
 - `apps/mail` exposes `GET /health` returning `{status:"ok", database:"ok", sources:<enabled source count>}` and writes one JSON log line per startup, ingest and error event.
-- `GET /messages` and `phi messages` expose stored phone rows; `phi email find --format json2` exposes email rows. `--output` on messages/email commands writes exported txt/md/json/csv/eml/mbox files. Raw inspection uses `sqlite3` with the path from `phi config` when debugging an adapter.
+- `GET /messages` and `phi messages find`, `messages view`, `messages info` expose stored phone rows and line counts; `messages export` writes txt/md/json/jsonl/csv files (single or per-message with directory/`--split`); `messages remove` deletes by id. `phi email find --format json2` exposes email rows. Raw inspection uses `sqlite3` with the path from `phi config` when debugging an adapter.
 
 ## Failure handling
 

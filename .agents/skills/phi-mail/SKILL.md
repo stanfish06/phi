@@ -45,15 +45,21 @@ SQLite at `${XDG_DATA_HOME:-~/.local/share}/phi/phi.db` in WAL mode, 5 second bu
 
 Only `apps/mail` library code writes `phi.db`; `phi messages` opens it read-only, `phi email` calls `@phi/mail` operations. No raw SQL subcommand: `phi config` prints the database path for `sqlite3`.
 
-## Querying phone messages
+## Phone message commands
+
+`phi messages <find|view|export|info|remove>`; bare `phi messages [QUERY]` aliases `find`.
 
 ```bash
-bun run phi -- messages "verification code"
-bun run phi -- messages --source us-line --country US --since 2026-01-01 --limit 20
-bun run phi -- messages --from +17753684310 --format json
-bun run phi -- messages 验证码 --format csv
+bun run phi -- messages find "verification code" --source us-line --limit 20
+bun run phi -- messages view 42 --format plain          # or --format json / --raw (webhook payload)
+bun run phi -- messages export 42 --format json --output message.json
+bun run phi -- messages export --source us-line --format txt --output messages-out/
+bun run phi -- messages info store                       # or info sources/lines
+bun run phi -- messages remove 42
 ```
 
-Flags: `-s/--source NAME`, `--country CC`, `--from NUMBER`, `--since TIME`, `--until TIME`, `-n/--limit N` (default 50, max 500), `--offset N`, `-o/--format table|json|csv`. Positional words join into one full-text query (`q`). JSON output is the REST `{items, limit, offset, hasMore}` shape with full message records.
+`find` flags: `-s/--source NAME`, `--country CC`, `--from NUMBER`, `--since TIME`, `--until TIME`, `-n/--limit N` (default 50, max 500), `--offset N`, `-o/--format table|json|csv|md|txt`, `--output FILE`. Positional words join into `q`. JSON output is the REST `{items, limit, offset, hasMore}` shape.
+
+`export` accepts IDs or query/filter terms (`txt|md|json|jsonl|csv`; `-o` combines, `--output DIR/`/`--split` writes per-message files for txt/md/json; default exports all pages). `view` accepts IDs; `remove` deletes rows; `info` shows counts/lines.
 
 Ad-hoc SQL: use `sqlite3` with the database path from `phi config`.

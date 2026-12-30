@@ -78,7 +78,10 @@ bun run phi -- up [all|messages|email]
 bun run phi -- status [--json] [--watch [--interval 2]]
 bun run phi -- logs [--lines 50]
 bun run phi -- down [all|messages|email]
-bun run phi -- messages "verification code" [--source NAME] [--country CC] [--limit 50] [--format table|json|csv]
+bun run phi -- messages find "verification code" [--source NAME] [--country CC] [--limit 50] [--format table|json|csv]
+bun run phi -- messages view ID [--format plain|md|json] [--raw]
+bun run phi -- messages export [ID|QUERY] [--format txt|md|json|jsonl|csv] [--output FILE|DIR/]
+bun run phi -- messages info [store|sources|lines]
 bun run phi -- config [--json]
 bun run phi -- email init --personal-address me@example.com
 bun run phi -- email index
