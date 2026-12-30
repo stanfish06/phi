@@ -1,5 +1,6 @@
 import { loadConfig, type PhiConfig } from "@phi/shared";
 import { colorEnabled, paint, type ColorStream } from "./format";
+import { writeExport } from "./export";
 
 export interface ConfigView {
   configPath: string;
@@ -31,7 +32,7 @@ export interface ConfigView {
       tls: boolean;
       username: string;
       password: string;
-      maildir: string;
+      folderPrefix: string;
       folders: string[];
       pollIntervalSeconds: number;
     }>;
@@ -69,7 +70,7 @@ export function configToView(config: PhiConfig): ConfigView {
         tls: account.tls,
         username: account.username,
         password: "[redacted]",
-        maildir: account.maildir,
+        folderPrefix: account.folderPrefix,
         folders: account.folders,
         pollIntervalSeconds: account.pollIntervalSeconds,
       })),
@@ -135,7 +136,7 @@ export function formatConfig(config: PhiConfig, color = false): string {
         ["tls", account.tls],
         ["username", account.username],
         ["password", account.password],
-        ["maildir", account.maildir],
+        ["folder_prefix", account.folderPrefix],
         ["folders", account.folders],
         ["poll_interval_seconds", account.pollIntervalSeconds],
       ]);
@@ -146,15 +147,24 @@ export function formatConfig(config: PhiConfig, color = false): string {
 
 export function runConfigCommand(argv: string[], configPath: string | undefined): number {
   let json = false;
-  for (const arg of argv) {
+  let output: string | undefined;
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index] as string;
     if (arg === "--json") json = true;
-    else throw new Error(`unknown option: ${arg}`);
+    else if (arg === "--output") {
+      const next = argv[index + 1];
+      if (!next) throw new Error("--output requires a value");
+      output = next;
+      index += 1;
+    } else if (arg.startsWith("--output=")) {
+      output = arg.slice("--output=".length);
+    } else throw new Error(`unknown option: ${arg}`);
   }
   const config = loadConfig({ configPath, resolveSecrets: false });
-  if (json) {
-    console.log(JSON.stringify(configToView(config), null, 2));
+  if (json || (output && output.toLowerCase().endsWith(".json"))) {
+    writeExport(JSON.stringify(configToView(config), null, 2), output);
   } else {
-    console.log(formatConfig(config, colorEnabled(process.stdout as ColorStream)));
+    writeExport(formatConfig(config, colorEnabled(process.stdout as ColorStream)), output);
   }
   return 0;
 }

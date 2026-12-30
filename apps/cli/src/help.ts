@@ -20,16 +20,16 @@ const GROUPS: Array<{ title: string; commands: Row[] }> = [
   {
     title: "Email",
     commands: [
-      ["email init", "Initialize the email store and Maildir root"],
-      ["email index", "Scan Maildirs and index messages"],
-      ["email sync [ACCOUNT]", "Pull configured IMAP accounts into Maildirs and index"],
-      ["email find [QUERY]", "Search email with the mu query language"],
-      ["email view [FILE...]", "Render message files or stdin"],
-      ["email extract [FILE]", "List or save MIME parts and attachments"],
-      ["email mkdir DIR...", "Create Maildir directories"],
-      ["email add FILE...", "Add specific Maildir message files"],
-      ["email remove FILE...", "Remove messages from the email store"],
-      ["email move SRC [TARGET]", "Move messages or change Maildir flags"],
+      ["email init", "Initialize the email store and address filters"],
+      ["email index", "Reparse stored messages and rebuild search and contacts"],
+      ["email sync [ACCOUNT]", "Pull configured IMAP accounts into SQLite"],
+      ["email find [QUERY]", "Search stored email with the mu query language"],
+      ["email view [REF...]", "Render stored messages, files or stdin"],
+      ["email export [ID|QUERY]", "Export messages as txt, md, json, eml, mbox..."],
+      ["email extract [REF]", "List or save MIME parts and attachments"],
+      ["email add FILE...", "Import .eml files into SQLite"],
+      ["email remove ID...", "Delete stored messages by id"],
+      ["email move ID [FOLDER]", "Move messages between folders or change flags"],
       ["email labels <cmd>", "Update, clear, list, export or import labels"],
       ["email cfind [PATTERN]", "Search the contacts cache"],
       ["email info [TOPIC]", "Show store, fields or maildir information"],
@@ -86,15 +86,15 @@ const HELP: Record<string, CommandHelp> = {
       ["--until TIME", "Upper bound (ISO date or epoch milliseconds)"],
       ["-n, --limit N", "Page size (default 50, max 500)"],
       ["--offset N", "Page offset"],
-      ["-o, --format FORMAT", "table (default), json or csv"],
+      ["-o, --format FORMAT", "table (default), json, csv, md or txt"],
+      ["--output FILE", "Write the exported result to a file"],
     ],
     examples: ['messages "verification code"', "messages --source twilio-us --format json"],
   },
   "email init": {
-    usage: "[--maildir PATH] [--personal-address ADDR]... [--ignored-address ADDR]... [--reinit]",
-    description: "Initialize the email store, Maildir root, address filters and index settings.",
+    usage: "[--personal-address ADDR]... [--ignored-address ADDR]... [--reinit]",
+    description: "Initialize the SQLite email store, address filters and parser settings.",
     flags: [
-      ["-m, --maildir PATH", "Maildir root (default MAILDIR or ~/Maildir)"],
       ["--personal-address ADDR", "Personal email/regex; repeatable"],
       ["--ignored-address ADDR", "Ignored contact regex; repeatable"],
       ["--max-message-size N", "Skip files larger than N bytes"],
@@ -102,23 +102,19 @@ const HELP: Record<string, CommandHelp> = {
       ["--enable-extractors", "Enable attachment text extractors"],
       ["--reinit", "Clear indexed email data, keep settings"],
     ],
-    examples: ["email init --maildir ~/Maildir --personal-address me@example.com"],
+    examples: ["email init --personal-address me@example.com"],
   },
   "email index": {
-    usage: "[--nocleanup] [--lazy-check] [--reindex] [--quiet]",
-    description: "Scan the configured Maildirs and index messages, contacts and threads.",
-    flags: [
-      ["--lazy-check", "Skip unchanged Maildir folders"],
-      ["--nocleanup", "Keep database rows whose files disappeared"],
-      ["--reindex", "Reindex every message"],
-      ["--quiet", "Suppress the summary line"],
-    ],
-    examples: ["email index", "email index --reindex"],
+    usage: "[--quiet]",
+    description:
+      "Reparse all stored raw messages and rebuild search fields, parts, threads and contacts.",
+    flags: [["--quiet", "Suppress the summary line"]],
+    examples: ["email index"],
   },
   "email sync": {
     usage: "[ACCOUNT] [--full] [--quiet]",
     description:
-      "Connect to configured [mail.accounts.<name>] IMAP servers, fetch new messages into Maildir and index changes. Runs without the mail daemon; the daemon polls enabled accounts too.",
+      "Connect to configured [mail.accounts.<name>] IMAP servers and store/update messages directly in SQLite. Runs without the mail daemon; the daemon polls enabled accounts too.",
     flags: [
       ["--full", "Reset folder state and refetch from UID 1"],
       ["--quiet", "Suppress summary lines"],
@@ -134,7 +130,8 @@ const HELP: Record<string, CommandHelp> = {
       ["-s, --sortfield FIELD", "Sort field (date, from, subject, size...)"],
       ["-z, --reverse", "Reverse sort order"],
       ["-n, --maxnum N", "Maximum results"],
-      ["-o, --format FORMAT", "plain, links, xml, sexp, json or json2"],
+      ["-o, --format FORMAT", "plain, txt, md, xml, sexp, json, json2 or jsonl"],
+      ["--output FILE", "Write the result to a file"],
       ["-t, --threads", "Threaded plain output"],
       ["-r, --include-related", "Include other messages in matching threads"],
       ["-u, --skip-dups", "Hide duplicate message-ids"],
@@ -147,18 +144,40 @@ const HELP: Record<string, CommandHelp> = {
     ],
   },
   "email view": {
-    usage: "[--format plain|html|sexp] [FILE...]",
-    description: "Display message headers and body from files or stdin.",
+    usage: "[--format plain|html|sexp] [--output FILE] [REF...]",
+    description: "Display a stored message by id or db://email/<id>, a .eml file, or stdin.",
     flags: [
-      ["-o, --format FORMAT", "plain (default), html or sexp"],
+      ["-o, --format FORMAT", "plain (default), txt, html or sexp"],
+      ["--output FILE", "Write rendered output to a file"],
       ["--summary-len N", "Show only the first N body lines"],
       ["--decrypt", "Decrypt message first"],
     ],
-    examples: ["email view ~/Maildir/inbox/cur/msg:2,S"],
+    examples: [`email view "$(phi email find 'from:alice' -f l -n 1)"`, "email view db://email/42"],
+  },
+  "email export": {
+    usage: "[ID|QUERY]... [OPTIONS]",
+    description:
+      "Export one stored message or every matching message to txt, md, html, json, jsonl, eml or mbox. --output DIR or --split writes one file per message.",
+    flags: [
+      [
+        "-f, --format FORMAT",
+        "txt, md, html, json, jsonl, eml or mbox (inferred from output extension else txt)",
+      ],
+      ["-o, --output PATH", "Output file, directory (ending /), or - for stdout"],
+      ["--split", "Write one file per message into the output directory"],
+      ["-n, --maxnum N", "Maximum messages for query export"],
+      ["-z, --reverse", "Newest-first for query export"],
+      ["--quiet", "Suppress the wrote path summary"],
+    ],
+    examples: [
+      "email export 42 --format md --output message.md",
+      'email export "from:alice" --format eml --output ./out/',
+      'email export "subject:invoice" --format json --output invoices.json',
+    ],
   },
   "email extract": {
-    usage: "[OPTIONS] [FILE] [PATTERN]",
-    description: "List MIME parts or save attachments/parts from a message.",
+    usage: "[OPTIONS] [REF] [PATTERN]",
+    description: "List MIME parts or save attachments/parts from a stored message or file.",
     flags: [
       ["-a, --save-attachments", "Save attachment parts"],
       ["--save-all", "Save all leaf MIME parts"],
@@ -184,9 +203,10 @@ const HELP: Record<string, CommandHelp> = {
   },
   "email cfind": {
     usage: "[OPTIONS] [PATTERN]",
-    description: "Search the contacts cache built while indexing messages.",
+    description: "Search the contacts cache built from stored messages.",
     flags: [
       ["-o, --format FORMAT", "plain, mutt-alias, mutt-ab, wl, org-contact, bbdb, csv or json"],
+      ["--output FILE", "Write the exported contacts to a file"],
       ["-p, --personal", "Only contacts from personal messages"],
       ["--after T", "Last seen after epoch seconds"],
       ["-n, --maxnum N", "Maximum contacts"],
@@ -194,30 +214,25 @@ const HELP: Record<string, CommandHelp> = {
     examples: ["email cfind alice --format json"],
   },
   "email info": {
-    usage: "[mu|store|fields|maildirs]",
-    description: "Show version, store settings/counts, query fields or maildirs.",
+    usage: "[mu|store|fields|maildirs|folders]",
+    description: "Show version, store settings/counts, query fields or logical folders.",
     flags: [],
     examples: ["email info store", "email info fields"],
   },
   "email move": {
-    usage: "SRC [--flags FLAGS] [TARGET]",
-    description:
-      "Move a message between Maildirs or change its flags in both filesystem and store.",
+    usage: "ID [--flags FLAGS] [FOLDER]",
+    description: "Update a stored message's logical folder and flags in SQLite.",
     flags: [
       ["--flags FLAGS", "Absolute flags (e.g. SF) or relative (+S-D)"],
-      ["--change-name", "Assign a new basename"],
-      ["--update-dups", "Apply flag changes to duplicates"],
-      ["-n, --dry-run", "Print target path only"],
+      ["--update-dups", "Apply flag changes to duplicate message-ids"],
+      ["-n, --dry-run", "Print the planned change without updating"],
     ],
-    examples: [
-      "email move /Maildir/inbox/cur/msg --flags +S",
-      "email move /Maildir/inbox/cur/msg /archive",
-    ],
+    examples: ["email move 42 --flags +S", "email move 42 /archive --flags +F"],
   },
   "email verify": {
-    usage: "[OPTIONS] [FILE...]",
+    usage: "[OPTIONS] [REF...]",
     description:
-      "Verify PGP/MIME signed messages with gpg; exits non-zero when verification fails.",
+      "Verify PGP/MIME signed stored messages or files with gpg; exits non-zero on failure.",
     flags: [
       ["--decrypt", "Decrypt encrypted messages"],
       ["-r, --auto-retrieve", "Ask gpg to retrieve missing keys"],
@@ -226,11 +241,14 @@ const HELP: Record<string, CommandHelp> = {
     examples: ["email verify signed.eml"],
   },
   config: {
-    usage: "[--json] [--config PATH]",
+    usage: "[--json] [--output FILE] [--config PATH]",
     description:
       "Pretty-print the resolved phi config: service settings, database path, phone sources and IMAP accounts. Secrets are shown as redacted.",
-    flags: [["--json", "Print machine-readable JSON"]],
-    examples: ["config", "config --json"],
+    flags: [
+      ["--json", "Print machine-readable JSON"],
+      ["--output FILE", "Write the config view to a file"],
+    ],
+    examples: ["config", "config --json", "config --output phi-config.json"],
   },
 };
 

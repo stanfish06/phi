@@ -1,35 +1,32 @@
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  readFileSync,
-  readdirSync,
-  symlinkSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
 import { loadConfig, type PhiConfig } from "@phi/shared";
+import { loadEmailExportItem, exportEmailItems, type EmailExportFormat } from "./email-export";
+import { inferExportFormat, markdownTable, writeExport } from "./export";
 import {
   addEmailFile,
   clearLabels,
-  createMaildir,
   emailIndex,
   emailInfo,
   exportLabels,
   extractEmailBuffer,
   findContacts,
   findEmailMessages,
+  getEmailRawByRef,
+  getEmailRowById,
   importLabels,
   initEmailStore,
   listLabels,
-  moveEmailFile,
+  moveEmailMessage,
   openDatabase,
-  removeEmailFiles,
+  parseEmailRef,
+  removeEmailMessages,
   resolveField,
+  rowToDocument,
   updateLabels,
   syncImapAccounts,
+  type ImapSyncProgress,
   verifyEmailBuffer,
   viewEmailBuffer,
   FIELD_BY_SHORT,
@@ -298,48 +295,50 @@ function loadBookmark(name: string): string {
   throw new CliError(`unknown bookmark: ${name}`);
 }
 
-function ensureLinksMaildir(linksdir: string, clear: boolean): void {
-  const absolute = path.resolve(linksdir);
-  mkdirSync(path.join(absolute, "cur"), { recursive: true });
-  mkdirSync(path.join(absolute, "new"), { recursive: true });
-  mkdirSync(path.join(absolute, "tmp"), { recursive: true });
-  const noindex = path.join(absolute, ".noindex");
-  if (!existsSync(noindex)) {
-    // Write a marker so future mu/phi indexing skips the links maildir.
-    writeFileSync(noindex, "");
-  }
-  if (clear) {
-    for (const subdir of ["cur", "new"]) {
-      const dir = path.join(absolute, subdir);
-      if (!existsSync(dir)) continue;
-      for (const entry of readdirSync(dir)) {
-        const full = path.join(dir, entry);
-        try {
-          if (lstatSync(full).isSymbolicLink()) unlinkSync(full);
-        } catch {
-          // ignore
-        }
-      }
-    }
+function runShellCommand(command: string, raw: Buffer): void {
+  const dir = mkdtempSync(path.join(tmpdir(), "phi-email-"));
+  const filePath = path.join(dir, "message.eml");
+  writeFileSync(filePath, raw);
+  try {
+    const proc = Bun.spawnSync(["/bin/sh", "-c", `${command} "$1"`, "sh", filePath], {
+      stdin: "inherit",
+      stdout: "inherit",
+      stderr: "inherit",
+    });
+    if (proc.exitCode !== 0) throw new CliError(`command failed for message`);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 
-function runShellCommand(command: string, filePath: string): void {
-  const proc = Bun.spawnSync(["/bin/sh", "-c", `${command} "$1"`, "sh", filePath], {
-    stdin: "inherit",
-    stdout: "inherit",
-    stderr: "inherit",
-  });
-  if (proc.exitCode !== 0) throw new CliError(`command failed for ${filePath}`);
-}
-
-async function readInputFiles(files: string[]): Promise<Buffer[]> {
+async function readMessageBuffers(
+  files: string[],
+  configPath: string | undefined,
+): Promise<Buffer[]> {
   if (files.length === 0) {
     const chunks: Buffer[] = [];
     for await (const chunk of Bun.stdin.stream()) chunks.push(Buffer.from(chunk));
     return [Buffer.concat(chunks)];
   }
-  return files.map((file) => readFileSync(path.resolve(file)));
+  if (files.some((file) => file === "")) {
+    throw new CliError("message reference is empty (no message matched)");
+  }
+  const needsDb = files.some((file) => parseEmailRef(file) !== null);
+  const db = needsDb ? openMailConfig(configPath).db : null;
+  try {
+    return files.map((file) => {
+      const id = parseEmailRef(file);
+      if (id !== null) {
+        const raw = getEmailRawByRef(db!, id);
+        if (!raw) throw new CliError(`message not found: ${file}`);
+        return raw;
+      }
+      if (existsSync(file)) return readFileSync(path.resolve(file));
+      throw new CliError(`message not found: ${file} (expected db://email/<id> or file)`);
+    });
+  } finally {
+    db?.close();
+  }
 }
 
 async function cmdFind(argv: string[], configPath: string | undefined): Promise<number> {
@@ -350,8 +349,7 @@ async function cmdFind(argv: string[], configPath: string | undefined): Promise<
     { names: ["-n", "--maxnum"], key: "maxnum", arg: "required" },
     { names: ["--summary-len"], key: "summaryLen", arg: "required" },
     { names: ["-o", "--format"], key: "format", arg: "required" },
-    { names: ["--linksdir"], key: "linksdir", arg: "required" },
-    { names: ["--clearlinks"], key: "clearlinks", arg: "none" },
+    { names: ["--output"], key: "output", arg: "required" },
     { names: ["--after"], key: "after", arg: "required" },
     { names: ["--exec"], key: "exec", arg: "required" },
     { names: ["-b", "--bookmark"], key: "bookmark", arg: "required" },
@@ -363,13 +361,17 @@ async function cmdFind(argv: string[], configPath: string | undefined): Promise<
   const query = parsed.rest.join(" ");
   const bookmarkName = stringValue(parsed, "bookmark");
   if (!query && !bookmarkName) throw new CliError("neither bookmark nor query");
+  const output = stringValue(parsed, "output");
   const { db } = openMailConfig(configPath);
   try {
     const bookmark = bookmarkName ? loadBookmark(bookmarkName) : undefined;
-    const format = stringValue(parsed, "format") ?? "plain";
-    if (!["plain", "links", "xml", "sexp", "json", "json2"].includes(format)) {
-      throw new CliError(`unknown format: ${format}`);
-    }
+    const formatValue = stringValue(parsed, "format");
+    const inferred =
+      formatValue ??
+      inferExportFormat(output, ["plain", "txt", "md", "json", "json2", "jsonl", "xml", "sexp"]);
+    const format = (inferred ?? "plain").toLowerCase();
+    const allowedFormats = ["plain", "txt", "md", "xml", "sexp", "json", "json2", "jsonl"];
+    if (!allowedFormats.includes(format)) throw new CliError(`unknown format: ${format}`);
     const result = findEmailMessages(
       db,
       query,
@@ -384,60 +386,84 @@ async function cmdFind(argv: string[], configPath: string | undefined): Promise<
       bookmark,
     );
     if (parsed.values.analyze) {
-      console.log(`* query:\n  ${query}`);
-      console.log(`* parsed query:\n  ${result.parsedQuery}`);
-      console.log(`* SQL:\n  ${result.sql}`);
+      writeExport(
+        [
+          `* query:\n  ${query}`,
+          `* parsed query:\n  ${result.parsedQuery}`,
+          `* SQL:\n  ${result.sql}`,
+        ].join("\n"),
+        output,
+      );
       return 0;
     }
     const summaryLen = intValue(parsed, "summaryLen");
     const threads = Boolean(parsed.values.threads);
-    if (format === "links") {
-      const linksdir = stringValue(parsed, "linksdir");
-      if (!linksdir) throw new CliError("--linksdir is required with --format=links");
-      ensureLinksMaildir(linksdir, Boolean(parsed.values.clearlinks));
-      const absolute = path.resolve(linksdir);
+    if (parsed.values.exec) {
+      const command = stringValue(parsed, "exec") as string;
       for (const item of result.items) {
-        if (!existsSync(item.path)) continue;
-        const basename = `${item.id}-${path.basename(item.path)}`;
-        const target = path.join(absolute, "cur", basename);
-        if (!existsSync(target)) symlinkSync(path.resolve(item.path), target);
+        const raw = getEmailRawByRef(db, item.id);
+        if (raw) runShellCommand(command, raw);
       }
       return 0;
     }
-    if (parsed.values.exec) {
-      const command = stringValue(parsed, "exec") as string;
-      for (const item of result.items) runShellCommand(command, item.path);
-      return 0;
-    }
     if (format === "json") {
-      console.log(
+      writeExport(
         JSON.stringify(
           result.items.map((item) => jsonObject(item, true)),
           null,
           2,
         ),
+        output,
       );
       return 0;
     }
     if (format === "json2") {
-      console.log(
+      writeExport(
         JSON.stringify(
           result.items.map((item) => jsonObject(item, false)),
           null,
           2,
         ),
+        output,
+      );
+      return 0;
+    }
+    if (format === "jsonl") {
+      writeExport(
+        result.items.map((item) => JSON.stringify(jsonObject(item, false))).join("\n"),
+        output,
       );
       return 0;
     }
     if (format === "xml") {
-      console.log(formatXml(result.items));
+      writeExport(formatXml(result.items), output);
       return 0;
     }
     if (format === "sexp") {
-      for (const item of result.items) console.log(JSON.stringify(jsonObject(item, true)));
+      writeExport(
+        result.items.map((item) => JSON.stringify(jsonObject(item, true))).join("\n"),
+        output,
+      );
+      return 0;
+    }
+    if (format === "md") {
+      const rows = result.items.map((item) => ({
+        id: item.id,
+        date: formatDate(item.date_ms),
+        from: item.from_text,
+        subject: item.subject,
+        folder: item.maildir,
+        flags: formatDocumentFlags(item),
+        labels: item.labels.join(", "),
+      }));
+      writeExport(
+        markdownTable(["id", "date", "from", "subject", "folder", "flags", "labels"], rows),
+        output,
+      );
       return 0;
     }
     const fields = stringValue(parsed, "fields") ?? "d f s";
+    const lines: string[] = [];
     let lastThread: string | null = null;
     for (const item of result.items) {
       let prefix = "";
@@ -445,12 +471,13 @@ async function cmdFind(argv: string[], configPath: string | undefined): Promise<
         if (item.thread_id && item.thread_id === lastThread) prefix = "  ";
         lastThread = item.thread_id;
       }
-      console.log(`${prefix}${expandFields(fields, item)}`);
+      lines.push(`${prefix}${expandFields(fields, item)}`);
       if (summaryLen !== undefined) {
         const summary = item.body.split("\n").slice(0, summaryLen).join("\n");
-        if (summary) console.log(`Summary: ${summary}`);
+        if (summary) lines.push(`Summary: ${summary}`);
       }
     }
+    writeExport(lines.join("\n"), output);
     return 0;
   } finally {
     db.close();
@@ -460,15 +487,17 @@ async function cmdFind(argv: string[], configPath: string | undefined): Promise<
 async function cmdView(argv: string[], configPath: string | undefined): Promise<number> {
   const parsed = parseOptions(argv, [
     { names: ["-o", "--format"], key: "format", arg: "required" },
+    { names: ["--output"], key: "output", arg: "required" },
     { names: ["--summary-len"], key: "summaryLen", arg: "required" },
     { names: ["--terminate"], key: "terminate", arg: "none" },
     { names: ["--decrypt"], key: "decrypt", arg: "none" },
     { names: ["-r", "--auto-retrieve"], key: "autoRetrieve", arg: "none" },
   ]);
-  void configPath;
   const format = stringValue(parsed, "format") ?? "plain";
-  if (!["plain", "html", "sexp"].includes(format)) throw new CliError(`unknown format: ${format}`);
-  const buffers = await readInputFiles(parsed.rest);
+  const normalizedFormat = format === "txt" ? "plain" : format;
+  if (!["plain", "html", "sexp"].includes(normalizedFormat))
+    throw new CliError(`unknown format: ${format}`);
+  const buffers = await readMessageBuffers(parsed.rest, configPath);
   const outputs: string[] = [];
   for (const buffer of buffers) {
     if (parsed.values.decrypt) {
@@ -481,14 +510,14 @@ async function cmdView(argv: string[], configPath: string | undefined): Promise<
     } else {
       outputs.push(
         await viewEmailBuffer(buffer, {
-          format: format as "plain" | "html" | "sexp",
+          format: normalizedFormat as "plain" | "html" | "sexp",
           summaryLen: intValue(parsed, "summaryLen"),
         }),
       );
     }
   }
   const separator = parsed.values.terminate ? "\f" : "";
-  process.stdout.write(outputs.join(separator) + (outputs.length ? "\n" : ""));
+  writeExport(outputs.join(separator), stringValue(parsed, "output"));
   return 0;
 }
 
@@ -505,7 +534,6 @@ async function cmdExtract(argv: string[], configPath: string | undefined): Promi
     { names: ["--decrypt"], key: "decrypt", arg: "none" },
     { names: ["-r", "--auto-retrieve"], key: "autoRetrieve", arg: "none" },
   ]);
-  void configPath;
   let files = parsed.rest;
   let pattern = stringValue(parsed, "matches");
   const fileArg = files[0];
@@ -514,7 +542,7 @@ async function cmdExtract(argv: string[], configPath: string | undefined): Promi
     pattern = files[1];
     files = [files[0] as string];
   }
-  const rawBuffers = await readInputFiles(stdinMode ? [] : [files[0] as string]);
+  const rawBuffers = await readMessageBuffers(stdinMode ? [] : [files[0] as string], configPath);
   const partsText = stringValue(parsed, "parts");
   const parts = partsText
     ? partsText.split(",").map((part) => {
@@ -624,6 +652,7 @@ async function cmdLabels(argv: string[], configPath: string | undefined): Promis
 async function cmdCfind(argv: string[], configPath: string | undefined): Promise<number> {
   const parsed = parseOptions(argv, [
     { names: ["-o", "--format"], key: "format", arg: "required" },
+    { names: ["--output"], key: "output", arg: "required" },
     { names: ["-p", "--personal"], key: "personal", arg: "none" },
     { names: ["--after"], key: "after", arg: "required" },
     { names: ["-n", "--maxnum"], key: "maxnum", arg: "required" },
@@ -648,7 +677,65 @@ async function cmdCfind(argv: string[], configPath: string | undefined): Promise
       after: parsed.values.after !== undefined ? intValue(parsed, "after", "--after") : undefined,
       maxnum: intValue(parsed, "maxnum"),
     });
-    if (result.text) console.log(result.text);
+    if (result.text) writeExport(result.text, stringValue(parsed, "output"));
+    return 0;
+  } finally {
+    db.close();
+  }
+}
+
+async function cmdExport(argv: string[], configPath: string | undefined): Promise<number> {
+  const parsed = parseOptions(argv, [
+    { names: ["-f", "--format"], key: "format", arg: "required" },
+    { names: ["-o", "--output"], key: "output", arg: "required" },
+    { names: ["-n", "--maxnum"], key: "maxnum", arg: "required" },
+    { names: ["-z", "--reverse"], key: "reverse", arg: "none" },
+    { names: ["--split"], key: "split", arg: "none" },
+    { names: ["--quiet"], key: "quiet", arg: "none" },
+  ]);
+  if (parsed.rest.length === 0) {
+    throw new CliError("usage: phi email export <ID|QUERY>... [--format FORMAT] [--output PATH]");
+  }
+  const output = stringValue(parsed, "output");
+  const formatValue = stringValue(parsed, "format");
+  const allowed: EmailExportFormat[] = ["txt", "md", "html", "json", "jsonl", "eml", "mbox"];
+  const alias: Record<string, EmailExportFormat> = {
+    plain: "txt",
+    text: "txt",
+    markdown: "md",
+    json2: "json",
+    ndjson: "jsonl",
+  };
+  const requested = formatValue
+    ? (alias[formatValue.toLowerCase()] ?? formatValue.toLowerCase())
+    : (inferExportFormat(output, allowed) ?? "txt");
+  if (!allowed.includes(requested as EmailExportFormat)) {
+    throw new CliError(`unknown export format: ${formatValue} (expected ${allowed.join(", ")})`);
+  }
+  const format = requested as EmailExportFormat;
+  const { db } = openMailConfig(configPath);
+  try {
+    const refs = parsed.rest.map((ref) => parseEmailRef(ref));
+    let docs: EmailDocument[];
+    if (refs.every((id) => id !== null)) {
+      docs = (refs as number[]).map((id) => {
+        const row = getEmailRowById(db, id);
+        if (!row) throw new CliError(`message not found: ${id}`);
+        return rowToDocument(db, row);
+      });
+    } else {
+      docs = findEmailMessages(db, parsed.rest.join(" "), {
+        maxnum: intValue(parsed, "maxnum"),
+        reverse: Boolean(parsed.values.reverse),
+      }).items;
+    }
+    if (docs.length === 0) throw new CliError("no messages matched");
+    const items = docs.map((doc) => loadEmailExportItem(db, doc));
+    await exportEmailItems(items, format, {
+      output,
+      split: Boolean(parsed.values.split),
+      quiet: Boolean(parsed.values.quiet),
+    });
     return 0;
   } finally {
     db.close();
@@ -662,8 +749,7 @@ async function cmdVerify(argv: string[], configPath: string | undefined): Promis
     { names: ["--verbose"], key: "verbose", arg: "none" },
     { names: ["--quiet"], key: "quiet", arg: "none" },
   ]);
-  void configPath;
-  const buffers = await readInputFiles(parsed.rest);
+  const buffers = await readMessageBuffers(parsed.rest, configPath);
   let ok = true;
   for (const buffer of buffers) {
     const result = verifyEmailBuffer(buffer, {
@@ -681,7 +767,6 @@ async function cmdVerify(argv: string[], configPath: string | undefined): Promis
 
 async function cmdInit(argv: string[], configPath: string | undefined): Promise<number> {
   const parsed = parseOptions(argv, [
-    { names: ["-m", "--maildir"], key: "maildir", arg: "required" },
     {
       names: ["--personal-address", "--my-address"],
       key: "personal",
@@ -697,8 +782,7 @@ async function cmdInit(argv: string[], configPath: string | undefined): Promise<
   ]);
   const { config, db } = openMailConfig(configPath);
   try {
-    const settings = initEmailStore(db, {
-      maildir: stringValue(parsed, "maildir") ?? process.env.MAILDIR,
+    initEmailStore(db, {
       personalAddresses: multiValues(parsed, "personal"),
       ignoredAddresses: multiValues(parsed, "ignored"),
       maxMessageSize: intValue(parsed, "maxMessageSize"),
@@ -707,7 +791,7 @@ async function cmdInit(argv: string[], configPath: string | undefined): Promise<
       enableExtractors: parsed.values.enableExtractors ? true : undefined,
       reinit: Boolean(parsed.values.reinit),
     });
-    console.log(`Initialized email store at ${settings.maildir} (${config.mail.databasePath})`);
+    console.log(`Initialized email store (${config.mail.databasePath})`);
     return 0;
   } finally {
     db.close();
@@ -725,27 +809,15 @@ async function cmdInfo(argv: string[], configPath: string | undefined): Promise<
 }
 
 async function cmdIndex(argv: string[], configPath: string | undefined): Promise<number> {
-  const parsed = parseOptions(argv, [
-    { names: ["--nocleanup"], key: "nocleanup", arg: "none" },
-    { names: ["--lazy-check"], key: "lazycheck", arg: "none" },
-    { names: ["--reindex"], key: "reindex", arg: "none" },
-    { names: ["--quiet"], key: "quiet", arg: "none" },
-  ]);
+  const parsed = parseOptions(argv, [{ names: ["--quiet"], key: "quiet", arg: "none" }]);
   const { db } = openMailConfig(configPath);
   try {
-    const result = await emailIndex(db, {
-      nocleanup: Boolean(parsed.values.nocleanup),
-      lazycheck: Boolean(parsed.values.lazycheck),
-      reindex: Boolean(parsed.values.reindex),
-      quiet: Boolean(parsed.values.quiet),
-    });
+    const result = await emailIndex(db, { quiet: Boolean(parsed.values.quiet) });
     if (!parsed.values.quiet) {
-      console.log(
-        `indexed ${result.indexed}, updated ${result.updated}, unchanged ${result.unchanged}, removed ${result.removed}, skipped ${result.skipped}`,
-      );
+      console.log(`reparsed ${result.updated}/${result.total} stored message(s)`);
       for (const error of result.errors) console.error(error);
     }
-    return 0;
+    return result.errors.length > 0 ? 1 : 0;
   } finally {
     db.close();
   }
@@ -768,16 +840,54 @@ async function cmdSync(argv: string[], configPath: string | undefined): Promise<
       if (accountName) throw new CliError(`unknown IMAP account: ${accountName}`);
       throw new CliError("no IMAP accounts configured in phi.toml");
     }
-    const result = await syncImapAccounts(db, configured, { full: Boolean(parsed.values.full) });
-    if (!parsed.values.quiet) {
+    const quiet = Boolean(parsed.values.quiet);
+    const controller = new AbortController();
+    let interrupted = false;
+    let lastProgressAt = 0;
+    let progressVisible = false;
+    const onProgress = (progress: ImapSyncProgress) => {
+      if (quiet) return;
+      if (progress.phase === "index") {
+        if (progressVisible) process.stderr.write("\n");
+        progressVisible = false;
+        process.stderr.write("indexing email...\n");
+        return;
+      }
+      if (progress.fetched === undefined) return;
+      const now = Date.now();
+      if (progress.fetched !== 1 && now - lastProgressAt < 3000) return;
+      lastProgressAt = now;
+      const text = `fetching ${progress.account}/${progress.folder}: ${progress.fetched} messages`;
+      if (process.stderr.isTTY) {
+        process.stderr.write(`\r${text}`);
+        progressVisible = true;
+      } else {
+        process.stderr.write(`${text}\n`);
+      }
+    };
+    const onSigint = () => {
+      if (!interrupted) {
+        interrupted = true;
+        process.stderr.write("\ninterrupted; finishing downloaded messages...\n");
+        controller.abort();
+      }
+    };
+    process.once("SIGINT", onSigint);
+    let result;
+    try {
+      result = await syncImapAccounts(db, configured, {
+        full: Boolean(parsed.values.full),
+        signal: controller.signal,
+        onProgress,
+      });
+    } finally {
+      process.off("SIGINT", onSigint);
+      if (progressVisible) process.stderr.write("\n");
+    }
+    if (!quiet) {
       for (const folder of result.folders) {
         console.log(
           `synced ${folder.account}/${folder.folder}: fetched ${folder.fetched}, flags ${folder.flagsUpdated}, last_uid ${folder.lastUid} (uidvalidity ${folder.uidValidity})`,
-        );
-      }
-      if (result.index) {
-        console.log(
-          `email index: indexed ${result.index.indexed}, updated ${result.index.updated}, unchanged ${result.index.unchanged}, removed ${result.index.removed}, skipped ${result.index.skipped}`,
         );
       }
     }
@@ -785,23 +895,10 @@ async function cmdSync(argv: string[], configPath: string | undefined): Promise<
       for (const error of result.errors) process.stderr.write(`phi email: ${error}\n`);
       return 1;
     }
-    return 0;
+    return interrupted ? 1 : 0;
   } finally {
     db.close();
   }
-}
-
-async function cmdMkdir(argv: string[]): Promise<number> {
-  const parsed = parseOptions(argv, [{ names: ["--mode"], key: "mode", arg: "required" }]);
-  if (parsed.rest.length === 0) throw new CliError("usage: phi email mkdir [--mode MODE] DIR...");
-  const modeValue = stringValue(parsed, "mode");
-  const mode = modeValue ? Number.parseInt(modeValue, 8) : 0o755;
-  if (Number.isNaN(mode)) throw new CliError(`invalid mode: ${modeValue}`);
-  for (const dir of parsed.rest) {
-    createMaildir(dir, mode);
-    console.log(`created maildir ${path.resolve(dir)}`);
-  }
-  return 0;
 }
 
 async function cmdAdd(argv: string[], configPath: string | undefined): Promise<number> {
@@ -810,7 +907,7 @@ async function cmdAdd(argv: string[], configPath: string | undefined): Promise<n
   try {
     for (const file of argv) {
       const result = await addEmailFile(db, file);
-      console.log(`${result.inserted ? "added" : "updated"} ${file} (id ${result.id})`);
+      console.log(`imported ${file} (id ${result.id})`);
     }
     return 0;
   } finally {
@@ -819,10 +916,10 @@ async function cmdAdd(argv: string[], configPath: string | undefined): Promise<n
 }
 
 async function cmdRemove(argv: string[], configPath: string | undefined): Promise<number> {
-  if (argv.length === 0) throw new CliError("usage: phi email remove FILE...");
+  if (argv.length === 0) throw new CliError("usage: phi email remove ID...");
   const { db } = openMailConfig(configPath);
   try {
-    const removed = removeEmailFiles(db, argv);
+    const removed = removeEmailMessages(db, argv);
     console.log(`removed ${removed} message(s)`);
     return 0;
   } finally {
@@ -833,23 +930,21 @@ async function cmdRemove(argv: string[], configPath: string | undefined): Promis
 async function cmdMove(argv: string[], configPath: string | undefined): Promise<number> {
   const parsed = parseOptions(argv, [
     { names: ["--flags"], key: "flags", arg: "required" },
-    { names: ["--change-name"], key: "changeName", arg: "none" },
     { names: ["--update-dups"], key: "updateDups", arg: "none" },
     { names: ["-n", "--dry-run"], key: "dryRun", arg: "none" },
   ]);
   const src = parsed.rest[0];
-  if (!src) throw new CliError("usage: phi email move SRC [--flags FLAGS] [TARGET]");
+  if (!src) throw new CliError("usage: phi email move ID [--flags FLAGS] [FOLDER]");
   const { db } = openMailConfig(configPath);
   try {
-    const result = moveEmailFile(db, {
+    const result = moveEmailMessage(db, {
       src,
       dest: parsed.rest[1],
       flags: stringValue(parsed, "flags"),
-      changeName: Boolean(parsed.values.changeName),
       updateDups: Boolean(parsed.values.updateDups),
       dryRun: Boolean(parsed.values.dryRun),
     });
-    if (result.path) console.log(result.path);
+    console.log(`${result.path} folder=${result.maildir} flags=${result.flags || "-"}`);
     return 0;
   } finally {
     db.close();
@@ -873,10 +968,10 @@ export async function runEmailCommand(
         return await cmdFind(rest, configPath);
       case "view":
         return await cmdView(rest, configPath);
+      case "export":
+        return await cmdExport(rest, configPath);
       case "extract":
         return await cmdExtract(rest, configPath);
-      case "mkdir":
-        return await cmdMkdir(rest);
       case "add":
         return await cmdAdd(rest, configPath);
       case "remove":
@@ -893,7 +988,7 @@ export async function runEmailCommand(
         return await cmdVerify(rest, configPath);
       default:
         throw new CliError(
-          "usage: phi email <init|index|sync|find|view|extract|mkdir|add|remove|move|labels|cfind|info|verify> ...",
+          "usage: phi email <init|index|sync|find|view|export|extract|add|remove|move|labels|cfind|info|verify> ...",
         );
     }
   } catch (error) {

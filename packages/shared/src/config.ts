@@ -36,6 +36,7 @@ const ImapAccountSchema = Schema.Struct({
   username: Schema.String,
   password_env: Schema.optional(Schema.String),
   password_file: Schema.optional(Schema.String),
+  folder_prefix: Schema.optional(Schema.String),
   maildir: Schema.optional(Schema.String),
   folders: Schema.optional(Schema.Array(Schema.String)),
   poll_interval_seconds: Schema.optional(Schema.Number),
@@ -79,7 +80,7 @@ export interface ImapAccountConfig {
   tls: boolean;
   username: string;
   password: string;
-  maildir: string;
+  folderPrefix: string;
   folders: string[];
   pollIntervalSeconds: number;
 }
@@ -318,20 +319,18 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
           true,
         ) as string)
       : "";
-    const rawMaildir = (account.maildir ?? name).trim();
-    if (!rawMaildir) throw new Error(`mail.accounts.${name}.maildir must not be empty`);
-    if (path.isAbsolute(rawMaildir) || rawMaildir.startsWith("~")) {
-      throw new Error(
-        `mail.accounts.${name}.maildir must be relative to the configured email maildir root`,
-      );
+    const rawPrefix = (account.folder_prefix ?? account.maildir ?? name).trim();
+    if (!rawPrefix) throw new Error(`mail.accounts.${name}.folder_prefix must not be empty`);
+    if (path.isAbsolute(rawPrefix) || rawPrefix.startsWith("~")) {
+      throw new Error(`mail.accounts.${name}.folder_prefix must be a relative folder prefix`);
     }
-    const normalizedMaildir = path.posix.normalize(rawMaildir.replaceAll("\\", "/"));
+    const normalizedPrefix = path.posix.normalize(rawPrefix.replaceAll("\\", "/"));
     if (
-      normalizedMaildir === "." ||
-      normalizedMaildir === ".." ||
-      normalizedMaildir.startsWith("../")
+      normalizedPrefix === "." ||
+      normalizedPrefix === ".." ||
+      normalizedPrefix.startsWith("../")
     ) {
-      throw new Error(`mail.accounts.${name}.maildir must stay inside the email maildir root`);
+      throw new Error(`mail.accounts.${name}.folder_prefix must stay inside the folder namespace`);
     }
     const rawFolders = account.folders ?? ["INBOX"];
     if (rawFolders.length === 0) {
@@ -361,7 +360,7 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
       tls: account.tls ?? true,
       username,
       password,
-      maildir: normalizedMaildir,
+      folderPrefix: normalizedPrefix,
       folders,
       pollIntervalSeconds,
     });

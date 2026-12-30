@@ -7,7 +7,6 @@ export * from "./server";
 export * from "./store";
 export * from "./types";
 export * from "./email/fields";
-export * from "./email/maildir";
 export * from "./email/parser";
 export * from "./email/store";
 export * from "./email/query";

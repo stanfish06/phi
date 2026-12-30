@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, mkdirSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { Database } from "bun:sqlite";
 import type {
@@ -10,7 +10,7 @@ import type {
 } from "@phi/shared";
 import type { IngestResult, InboundMessage } from "./types";
 
-const SCHEMA_VERSION = 3;
+const SCHEMA_VERSION = 4;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS lines (
@@ -304,6 +304,79 @@ CREATE TABLE IF NOT EXISTS email_imap_messages (
 CREATE INDEX IF NOT EXISTS idx_email_imap_messages_path ON email_imap_messages(file_path);
 `;
 
+function migrateV4(db: Database): void {
+  const columns = new Set(
+    (db.query("PRAGMA table_info(email_messages)").all() as Array<{ name: string }>).map(
+      (column) => column.name,
+    ),
+  );
+  if (!columns.has("raw")) db.exec("ALTER TABLE email_messages ADD COLUMN raw BLOB");
+  if (!columns.has("source")) {
+    db.exec("ALTER TABLE email_messages ADD COLUMN source TEXT NOT NULL DEFAULT 'local'");
+  }
+  if (!columns.has("imap_account"))
+    db.exec("ALTER TABLE email_messages ADD COLUMN imap_account TEXT");
+  if (!columns.has("imap_folder"))
+    db.exec("ALTER TABLE email_messages ADD COLUMN imap_folder TEXT");
+  if (!columns.has("imap_uid_validity")) {
+    db.exec("ALTER TABLE email_messages ADD COLUMN imap_uid_validity INTEGER");
+  }
+  if (!columns.has("imap_uid")) db.exec("ALTER TABLE email_messages ADD COLUMN imap_uid INTEGER");
+
+  type LegacyRow = {
+    id: number;
+    path: string;
+    imap_account: string | null;
+    imap_folder: string | null;
+    imap_uid_validity: number | null;
+    imap_uid: number | null;
+  };
+  const legacyRows = db
+    .query<LegacyRow, []>(
+      `SELECT m.id, m.path, im.account AS imap_account, im.folder AS imap_folder,
+              im.uid_validity AS imap_uid_validity, im.uid AS imap_uid
+       FROM email_messages m
+       LEFT JOIN email_imap_messages im ON im.file_path = m.path`,
+    )
+    .all();
+  for (const row of legacyRows) {
+    let raw: Buffer | null = null;
+    try {
+      if (existsSync(row.path) && statSync(row.path).isFile()) {
+        raw = readFileSync(row.path);
+      }
+    } catch {
+      raw = null;
+    }
+    if (!raw) {
+      db.query("DELETE FROM email_messages WHERE id = ?").run(row.id);
+      continue;
+    }
+    db.query(
+      `UPDATE email_messages SET
+         raw = ?, path = ?, filename = ?, source = ?,
+         imap_account = ?, imap_folder = ?, imap_uid_validity = ?, imap_uid = ?
+       WHERE id = ?`,
+    ).run(
+      raw,
+      `db://email/${row.id}`,
+      `email-${row.id}`,
+      row.imap_account ? "imap" : "local",
+      row.imap_account,
+      row.imap_folder,
+      row.imap_uid_validity,
+      row.imap_uid,
+      row.id,
+    );
+  }
+  db.exec("DROP TABLE IF EXISTS email_imap_messages");
+  db.exec(
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_email_messages_imap_identity
+     ON email_messages(imap_account, imap_folder, imap_uid_validity, imap_uid)
+     WHERE imap_account IS NOT NULL`,
+  );
+}
+
 export function migrate(db: Database): void {
   const versionRow = db.query("PRAGMA user_version").get() as { user_version: number } | null;
   const version = versionRow?.user_version ?? 0;
@@ -316,6 +389,7 @@ export function migrate(db: Database): void {
     if (version < 1) db.exec(SCHEMA);
     if (version < 2) db.exec(EMAIL_SCHEMA);
     if (version < 3) db.exec(IMAP_SCHEMA);
+    if (version < 4) migrateV4(db);
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     db.exec("COMMIT");
   } catch (error) {

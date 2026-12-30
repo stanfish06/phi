@@ -45,7 +45,7 @@ describe("CLI formatting and help", () => {
             tls: true,
             username: "me@example.com",
             password: "secret-password",
-            maildir: "gmail",
+            folderPrefix: "gmail",
             folders: ["INBOX"],
             pollIntervalSeconds: 60,
           },
@@ -86,6 +86,7 @@ describe("CLI formatting and help", () => {
         offset: 5,
       },
       format: "json",
+      output: undefined,
     });
     expect(() => parseMessagesArgs(["--limit", "9999"])).toThrow("limit");
     expect(() => parseMessagesArgs(["--nope"])).toThrow("unknown option");

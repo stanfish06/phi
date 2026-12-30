@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -146,6 +146,35 @@ token_env = "PHI_TEST_CN_TOKEN"
       expect(table.stdout).toContain("received_at");
       expect(table.stdout).toContain("us-line");
       expect(table.stdout).toContain("Your code is 445566");
+      const mdFile = path.join(dir, "messages.md");
+      const mdExport = await runCli(
+        ["messages", "--source", "us-line", "--format", "md", "--output", mdFile, ...configArgs],
+        env,
+      );
+      expect(mdExport.code).toBe(0);
+      expect(mdExport.stdout).toContain("wrote");
+      expect(readFileSync(mdFile, "utf8")).toContain(
+        "| id | received_at | source | country | from | body |",
+      );
+      expect(readFileSync(mdFile, "utf8")).toContain("Your code is 445566");
+
+      const jsonFile = path.join(dir, "messages.json");
+      const jsonExport = await runCli(
+        ["messages", "--country", "CN", "--output", jsonFile, ...configArgs],
+        env,
+      );
+      expect(jsonExport.code).toBe(0);
+      expect(
+        (JSON.parse(readFileSync(jsonFile, "utf8")) as { items: unknown[] }).items,
+      ).toHaveLength(1);
+
+      const txtFile = path.join(dir, "messages.txt");
+      const txtExport = await runCli(
+        ["messages", "--source", "us-line", "--format", "txt", "--output", txtFile, ...configArgs],
+        env,
+      );
+      expect(txtExport.code).toBe(0);
+      expect(readFileSync(txtFile, "utf8")).toContain("Your code is 445566");
 
       const statusJson = await runCli(["status", "--json", ...configArgs], env);
       expect(statusJson.code).toBe(0);

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -8,6 +8,7 @@ import { openDatabase } from "../store";
 import { initEmailStore } from "../email/store";
 import { findEmailMessages } from "../email/query";
 import { updateLabels } from "../email/labels";
+import { emailRef, getEmailRaw } from "../email/store";
 import { startMailServer, type MailServer } from "../server";
 import { ImapClient, parseFetchRecord } from "./client";
 import { syncImapAccounts } from "./sync";
@@ -176,14 +177,20 @@ class FakeImapServer {
 
   private selectRange(range: string): FakeMessage[] {
     if (range === "1:*") return [...this.messages];
-    if (!range.includes(":")) {
-      const uid = Number(range);
-      return this.messages.filter((message) => message.uid === uid);
+    const selected = new Set<number>();
+    for (const part of range.split(",")) {
+      if (!part.includes(":")) {
+        selected.add(Number(part));
+        continue;
+      }
+      const [startRaw, endRaw] = part.split(":");
+      const start = Number(startRaw);
+      const end = endRaw === "*" ? Number.POSITIVE_INFINITY : Number(endRaw);
+      for (const message of this.messages) {
+        if (message.uid >= start && message.uid <= end) selected.add(message.uid);
+      }
     }
-    const [startRaw, endRaw] = range.split(":");
-    const start = Number(startRaw);
-    const end = endRaw === "*" ? Number.POSITIVE_INFINITY : Number(endRaw);
-    return this.messages.filter((message) => message.uid >= start && message.uid <= end);
+    return this.messages.filter((message) => selected.has(message.uid));
   }
 
   async stop(): Promise<void> {
@@ -241,14 +248,12 @@ afterEach(async () => {
 function setup() {
   const dir = mkdtempSync(path.join(tmpdir(), "phi-imap-"));
   tempDirs.push(dir);
-  const maildir = path.join(dir, "Maildir");
-  mkdirSync(maildir, { recursive: true });
   const db = openDatabase(path.join(dir, "phi.db"));
   databases.push(db);
-  initEmailStore(db, { maildir, personalAddresses: ["me@example.com"] });
+  initEmailStore(db, { personalAddresses: ["me@example.com"] });
   const server = new FakeImapServer();
   servers.push(server);
-  return { dir, maildir, db, server };
+  return { dir, db, server };
 }
 
 function account(server: FakeImapServer): ImapAccountConfig {
@@ -260,7 +265,7 @@ function account(server: FakeImapServer): ImapAccountConfig {
     tls: false,
     username: server.username,
     password: server.password,
-    maildir: "gmail",
+    folderPrefix: "gmail",
     folders: ["INBOX"],
     pollIntervalSeconds: 5,
   };
@@ -324,27 +329,21 @@ describe("IMAP client and sync", () => {
     ).rejects.toThrow("IMAP login failed");
   });
 
-  test("syncs new messages, flags, labels and resets on UIDVALIDITY change", async () => {
-    const { db, maildir, server } = setup();
+  test("syncs messages into sqlite, updates flags, labels and resets on UIDVALIDITY change", async () => {
+    const { dir, db, server } = setup();
     await server.start();
-    server.setMessage({
-      uid: 101,
-      flags: ["\\Seen", "\\Flagged"],
-      raw: makeEmail({
-        subject: "Sync test one",
-        messageId: "sync-1@example.com",
-        body: "first ) body\r\nsecond line",
-      }),
+    const rawOne = makeEmail({
+      subject: "Sync test one",
+      messageId: "sync-1@example.com",
+      body: "first ) body\r\nsecond line",
     });
-    server.setMessage({
-      uid: 102,
-      flags: [],
-      raw: makeEmail({
-        subject: "Sync test two",
-        messageId: "sync-2@example.com",
-        from: "Bob <bob@example.com>",
-      }),
+    const rawTwo = makeEmail({
+      subject: "Sync test two",
+      messageId: "sync-2@example.com",
+      from: "Bob <bob@example.com>",
     });
+    server.setMessage({ uid: 101, flags: ["\\Seen", "\\Flagged"], raw: rawOne });
+    server.setMessage({ uid: 102, flags: [], raw: rawTwo });
 
     const first = await syncImapAccounts(db, [account(server)]);
     expect(first.errors).toEqual([]);
@@ -357,16 +356,20 @@ describe("IMAP client and sync", () => {
       lastUid: 102,
       fetched: 2,
       flagsUpdated: 0,
+      recovered: false,
     });
-    expect(first.index).toMatchObject({ indexed: 2, updated: 0, removed: 0 });
-    const curDir = path.join(maildir, "gmail", "INBOX", "cur");
-    expect(existsSync(path.join(curDir, "imap-101:2,FS"))).toBe(true);
-    expect(existsSync(path.join(curDir, "imap-102:2,"))).toBe(true);
+    expect(existsSync(path.join(dir, "Maildir"))).toBe(false);
+    expect(existsSync(path.join(dir, "gmail"))).toBe(false);
 
     const found = findEmailMessages(db, "subject:one");
     expect(found.items).toHaveLength(1);
     expect(found.items[0]?.from_text).toContain("Alice");
     expect(found.items[0]?.body).toContain("first ) body");
+    expect(found.items[0]?.maildir).toBe("/gmail/INBOX");
+    expect(found.items[0]?.path).toMatch(/^db:\/\/email\/\d+$/);
+    expect(found.items[0]?.maildir_flags).toBe("FS");
+    expect(getEmailRaw(db, found.items[0]!.id)?.equals(rawOne)).toBe(true);
+    expect(findEmailMessages(db, "subject:two").items[0]?.maildir_flags).toBe("");
     updateLabels(db, "subject:one", ["+keep"]);
     const beforeId = found.items[0]?.id;
     expect(beforeId).toBeNumber();
@@ -376,26 +379,16 @@ describe("IMAP client and sync", () => {
     expect(second.errors).toEqual([]);
     expect(second.folders[0]?.fetched).toBe(0);
     expect(server.bodyFetchCount).toBe(firstBodyFetches);
-    expect(second.index).toBeNull();
 
-    server.setMessage({
-      uid: 101,
-      flags: ["\\Seen"],
-      raw: makeEmail({
-        subject: "Sync test one",
-        messageId: "sync-1@example.com",
-        body: "first ) body\r\nsecond line",
-      }),
-    });
+    server.setMessage({ uid: 101, flags: ["\\Seen"], raw: rawOne });
     const flagsUpdate = await syncImapAccounts(db, [account(server)]);
     expect(flagsUpdate.errors).toEqual([]);
     expect(flagsUpdate.folders[0]?.flagsUpdated).toBe(1);
-    expect(existsSync(path.join(curDir, "imap-101:2,FS"))).toBe(false);
-    expect(existsSync(path.join(curDir, "imap-101:2,S"))).toBe(true);
-    const afterRename = findEmailMessages(db, "label:keep");
-    expect(afterRename.items).toHaveLength(1);
-    expect(afterRename.items[0]?.id).toBe(beforeId);
-    expect(afterRename.items[0]?.path).toBe(path.join(curDir, "imap-101:2,S"));
+    const afterFlags = findEmailMessages(db, "label:keep");
+    expect(afterFlags.items).toHaveLength(1);
+    expect(afterFlags.items[0]?.id).toBe(beforeId);
+    expect(afterFlags.items[0]?.path).toBe(emailRef(beforeId!));
+    expect(afterFlags.items[0]?.maildir_flags).toBe("S");
     expect(db.query("SELECT count(*) AS n FROM email_messages").get()).toEqual({ n: 2 });
 
     server.setMessage({
@@ -411,7 +404,7 @@ describe("IMAP client and sync", () => {
     expect(third.errors).toEqual([]);
     expect(third.folders[0]?.fetched).toBe(1);
     expect(third.folders[0]?.lastUid).toBe(105);
-    expect(third.index).toMatchObject({ indexed: 1 });
+    expect(findEmailMessages(db, "subject:three").items).toHaveLength(1);
 
     server.uidValidity = 999;
     server.messages = [];
@@ -423,14 +416,51 @@ describe("IMAP client and sync", () => {
     const reset = await syncImapAccounts(db, [account(server)]);
     expect(reset.errors).toEqual([]);
     expect(reset.folders[0]).toMatchObject({ uidValidity: 999, fetched: 1, lastUid: 1 });
-    expect(readdirSync(curDir)).toEqual(["imap-1:2,S"]);
     expect(findEmailMessages(db, "subject:reset").items).toHaveLength(1);
     expect(findEmailMessages(db, "subject:one").items).toHaveLength(0);
     expect(db.query("SELECT count(*) AS n FROM email_messages").get()).toEqual({ n: 1 });
+    expect(existsSync(path.join(dir, "Maildir"))).toBe(false);
+  });
+
+  test("recovers missing state and missing UIDs from sqlite", async () => {
+    const { db, server } = setup();
+    await server.start();
+    server.setMessage({
+      uid: 10,
+      flags: ["\\Seen"],
+      raw: makeEmail({ subject: "Recovery one", messageId: "recovery-1@example.com" }),
+    });
+    server.setMessage({
+      uid: 11,
+      flags: ["\\Seen"],
+      raw: makeEmail({ subject: "Recovery two", messageId: "recovery-2@example.com" }),
+    });
+    const progress: string[] = [];
+    const first = await syncImapAccounts(db, [account(server)], {
+      onProgress: (event) => progress.push(event.phase),
+    });
+    expect(first.errors).toEqual([]);
+    expect(progress).toContain("fetch");
+    expect(progress[progress.length - 1]).toBe("index");
+
+    db.exec("DELETE FROM email_imap_folders");
+    const bodyFetches = server.bodyFetchCount;
+    const recovered = await syncImapAccounts(db, [account(server)]);
+    expect(recovered.errors).toEqual([]);
+    expect(recovered.folders[0]).toMatchObject({ fetched: 0, recovered: true });
+    expect(server.bodyFetchCount).toBe(bodyFetches);
+    expect(findEmailMessages(db, "subject:Recovery").items).toHaveLength(2);
+
+    db.exec("DELETE FROM email_messages WHERE imap_uid = 11");
+    const repaired = await syncImapAccounts(db, [account(server)]);
+    expect(repaired.errors).toEqual([]);
+    expect(repaired.folders[0]).toMatchObject({ fetched: 1, flagsUpdated: 0 });
+    expect(server.bodyFetchCount).toBe(bodyFetches + 1);
+    expect(findEmailMessages(db, "subject:Recovery").items).toHaveLength(2);
   });
 
   test("mail daemon polls configured IMAP accounts", async () => {
-    const { dir, maildir, server } = setup();
+    const { dir, server } = setup();
     await server.start();
     server.setMessage({
       uid: 7,
@@ -460,7 +490,7 @@ poll_interval_seconds = 5
     config.mail.listen.port = 0;
     const dbPath = config.mail.databasePath;
     const setupDb = openDatabase(dbPath);
-    initEmailStore(setupDb, { maildir, personalAddresses: ["me@example.com"] });
+    initEmailStore(setupDb, { personalAddresses: ["me@example.com"] });
     setupDb.close();
     const instance = startMailServer(config, { quiet: true });
     mailServers.push(instance);

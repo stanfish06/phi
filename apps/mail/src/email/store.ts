@@ -1,11 +1,10 @@
-import { existsSync, mkdirSync, readFileSync, statSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import type { Database } from "bun:sqlite";
 import { parseRawEmail, type AddressEntry, type ParsedEmail } from "./parser";
-import { maildirRelative, parseMaildirFilename, scanMaildir, type MaildirFile } from "./maildir";
 
 export interface EmailSettings {
-  maildir: string;
   personalAddresses: string[];
   ignoredAddresses: string[];
   maxMessageSize: number;
@@ -15,7 +14,6 @@ export interface EmailSettings {
 }
 
 export interface EmailSettingsInput {
-  maildir?: string;
   personalAddresses?: string[];
   ignoredAddresses?: string[];
   maxMessageSize?: number;
@@ -65,6 +63,11 @@ export interface EmailRow {
   raw_size: number;
   created_at: number;
   updated_at: number;
+  source: string;
+  imap_account: string | null;
+  imap_folder: string | null;
+  imap_uid_validity: number | null;
+  imap_uid: number | null;
 }
 
 export interface EmailPartRow {
@@ -89,19 +92,12 @@ export interface EmailInitOptions extends EmailSettingsInput {
 }
 
 export interface EmailIndexOptions {
-  nocleanup?: boolean;
-  lazycheck?: boolean;
-  reindex?: boolean;
   quiet?: boolean;
 }
 
 export interface EmailIndexResult {
   total: number;
-  indexed: number;
   updated: number;
-  unchanged: number;
-  removed: number;
-  skipped: number;
   errors: string[];
 }
 
@@ -113,6 +109,34 @@ export interface ContactRow {
   personal: number;
   frequency: number;
 }
+
+export interface ImapIdentity {
+  account: string;
+  folder: string;
+  uidValidity: number;
+  uid: number;
+}
+
+export interface StoreEmailOptions {
+  folder?: string;
+  flags?: string;
+  isNew?: boolean;
+  source?: "local" | "file" | "imap";
+  imap?: ImapIdentity;
+  rebuildContacts?: boolean;
+}
+
+export interface ImapRawMessage {
+  uid: number;
+  flags: string[];
+  raw: Buffer;
+}
+
+const EMAIL_ROW_COLUMNS = `id, message_id, subject, from_name, from_email, from_text, to_text, cc_text, bcc_text,
+  reply_to_text, addresses_json, date_ms, priority, list_id, in_reply_to, references_text, thread_id,
+  maildir, path, filename, size, mtime_ms, ctime_ms, maildir_flags, is_new, has_attachment, is_signed,
+  is_encrypted, is_list, is_personal, is_calendar, language, body, embed, attachments_text, headers_json,
+  content_hash, raw_size, created_at, updated_at, source, imap_account, imap_folder, imap_uid_validity, imap_uid`;
 
 function parseJsonArray(value: string): string[] {
   try {
@@ -129,7 +153,6 @@ export function getEmailSettings(db: Database): EmailSettings | null {
   const row = db
     .query<
       {
-        maildir: string;
         personal_addresses: string;
         ignored_addresses: string;
         max_message_size: number;
@@ -139,12 +162,11 @@ export function getEmailSettings(db: Database): EmailSettings | null {
       },
       []
     >(
-      "SELECT maildir, personal_addresses, ignored_addresses, max_message_size, batch_size, support_ngrams, enable_extractors FROM email_settings WHERE id = 1",
+      "SELECT personal_addresses, ignored_addresses, max_message_size, batch_size, support_ngrams, enable_extractors FROM email_settings WHERE id = 1",
     )
     .get();
   if (!row) return null;
   return {
-    maildir: row.maildir,
     personalAddresses: parseJsonArray(row.personal_addresses),
     ignoredAddresses: parseJsonArray(row.ignored_addresses),
     maxMessageSize: row.max_message_size,
@@ -166,7 +188,6 @@ export function initEmailStore(db: Database, options: EmailInitOptions = {}): Em
       db.exec("DELETE FROM email_messages");
       db.exec("DELETE FROM email_contacts");
       db.exec("DELETE FROM email_folders");
-      db.exec("DELETE FROM email_imap_messages");
       db.exec("DELETE FROM email_imap_folders");
       db.exec("COMMIT");
     } catch (error) {
@@ -175,16 +196,7 @@ export function initEmailStore(db: Database, options: EmailInitOptions = {}): Em
     }
     return existing;
   }
-  const maildir = options.maildir ?? existing?.maildir;
-  if (!maildir) throw new Error("missing --maildir (and MAILDIR is not set)");
-  const absoluteMaildir = path.resolve(maildir.replace(/^~(?=\/|$)/, process.env.HOME ?? "~"));
-  if (!existsSync(absoluteMaildir)) {
-    mkdirSync(absoluteMaildir, { recursive: true, mode: 0o700 });
-  } else if (!statSync(absoluteMaildir).isDirectory()) {
-    throw new Error(`maildir is not a directory: ${absoluteMaildir}`);
-  }
   const settings: EmailSettings = {
-    maildir: absoluteMaildir,
     personalAddresses: options.personalAddresses ?? existing?.personalAddresses ?? [],
     ignoredAddresses: options.ignoredAddresses ?? existing?.ignoredAddresses ?? [],
     maxMessageSize: options.maxMessageSize ?? existing?.maxMessageSize ?? 100_000_000,
@@ -195,9 +207,8 @@ export function initEmailStore(db: Database, options: EmailInitOptions = {}): Em
   db.query(
     `INSERT INTO email_settings
        (id, maildir, personal_addresses, ignored_addresses, max_message_size, batch_size, support_ngrams, enable_extractors, created_at)
-     VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
+     VALUES (1, '', ?, ?, ?, ?, ?, ?, ?)
      ON CONFLICT(id) DO UPDATE SET
-       maildir = excluded.maildir,
        personal_addresses = excluded.personal_addresses,
        ignored_addresses = excluded.ignored_addresses,
        max_message_size = excluded.max_message_size,
@@ -205,7 +216,6 @@ export function initEmailStore(db: Database, options: EmailInitOptions = {}): Em
        support_ngrams = excluded.support_ngrams,
        enable_extractors = excluded.enable_extractors`,
   ).run(
-    settings.maildir,
     JSON.stringify(settings.personalAddresses),
     JSON.stringify(settings.ignoredAddresses),
     settings.maxMessageSize,
@@ -275,42 +285,152 @@ function getThreadId(parsed: ParsedEmail, map: Map<string, string>): string | nu
   return threadId;
 }
 
-function upsertEmail(
+function loadThreadMap(db: Database): Map<string, string> {
+  const threadMap = new Map<string, string>();
+  for (const row of db
+    .query<{ message_id: string | null; thread_id: string | null }, []>(
+      "SELECT message_id, thread_id FROM email_messages WHERE thread_id IS NOT NULL",
+    )
+    .all()) {
+    if (row.message_id && row.thread_id) threadMap.set(row.message_id, row.thread_id);
+  }
+  return threadMap;
+}
+
+export function normalizeFolder(folder: string | undefined): string {
+  const trimmed = (folder ?? "").trim();
+  if (!trimmed) return "/local";
+  return `/${trimmed.replace(/^\/+/, "").replace(/\/+$/, "")}`;
+}
+
+export function parseEmailRef(ref: string | number): number | null {
+  if (typeof ref === "number") return Number.isInteger(ref) && ref > 0 ? ref : null;
+  const match = /^(?:db:\/\/email\/)?(\d+)$/.exec(ref.trim());
+  if (!match) return null;
+  const id = Number(match[1]);
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+export function emailRef(id: number): string {
+  return `db://email/${id}`;
+}
+
+function upsertParsedEmail(
   db: Database,
+  raw: Buffer,
   parsed: ParsedEmail,
-  file: MaildirFile,
+  meta: StoreEmailOptions,
   settings: EmailSettings,
   threadMap: Map<string, string>,
+  existingId?: number,
 ): { id: number; inserted: boolean } {
   const isPersonal = isPersonalMessage(parsed, settings);
   const isList = Boolean(parsed.listId);
-  const fileContentFlags = file.isNew ? "" : file.flags;
   const threadId = getThreadId(parsed, threadMap);
-  const existing = db
-    .query<{ id: number }, [string]>("SELECT id FROM email_messages WHERE path = ?")
-    .get(file.path);
   const now = Date.now();
-  const dateMs = parsed.dateMs ?? file.mtimeMs;
+  const dateMs = parsed.dateMs ?? now;
+  const folder = normalizeFolder(meta.folder);
+  const flags = meta.flags ?? "";
+  const isNew = meta.isNew ? 1 : 0;
+  const source = meta.source ?? (meta.imap ? "imap" : "local");
   const addressesJson = JSON.stringify(parsed.addresses);
   const headersJson = JSON.stringify(parsed.headers);
   const referencesText = parsed.references.join(" ");
+  const totalSize = raw.length;
+
+  let existing: { id: number; created_at: number } | null = null;
+  if (existingId !== undefined) {
+    existing =
+      db
+        .query<{ id: number; created_at: number }, [number]>(
+          "SELECT id, created_at FROM email_messages WHERE id = ?",
+        )
+        .get(existingId) ?? null;
+  } else if (meta.imap) {
+    existing =
+      db
+        .query<{ id: number; created_at: number }, [string, string, number, number]>(
+          `SELECT id, created_at FROM email_messages
+           WHERE imap_account = ? AND imap_folder = ? AND imap_uid_validity = ? AND imap_uid = ?`,
+        )
+        .get(meta.imap.account, meta.imap.folder, meta.imap.uidValidity, meta.imap.uid) ?? null;
+  }
 
   let id: number;
   let inserted = false;
-  db.exec("BEGIN");
-  try {
-    if (existing) {
-      id = existing.id;
-      db.query(
-        `UPDATE email_messages SET
-           message_id = ?, subject = ?, from_name = ?, from_email = ?, from_text = ?, to_text = ?, cc_text = ?,
-           bcc_text = ?, reply_to_text = ?, addresses_json = ?, date_ms = ?, priority = ?, list_id = ?,
-           in_reply_to = ?, references_text = ?, thread_id = ?, maildir = ?, filename = ?, size = ?, mtime_ms = ?,
-           ctime_ms = ?, maildir_flags = ?, is_new = ?, has_attachment = ?, is_signed = ?, is_encrypted = ?,
-           is_list = ?, is_personal = ?, is_calendar = ?, body = ?, embed = ?, attachments_text = ?,
-           headers_json = ?, content_hash = ?, raw_size = ?, updated_at = ?
-         WHERE id = ?`,
-      ).run(
+  if (existing) {
+    id = existing.id;
+    db.query(
+      `UPDATE email_messages SET
+         message_id = ?, subject = ?, from_name = ?, from_email = ?, from_text = ?, to_text = ?, cc_text = ?,
+         bcc_text = ?, reply_to_text = ?, addresses_json = ?, date_ms = ?, priority = ?, list_id = ?,
+         in_reply_to = ?, references_text = ?, thread_id = ?, maildir = ?, path = ?, filename = ?, size = ?,
+         mtime_ms = ?, ctime_ms = ?, maildir_flags = ?, is_new = ?, has_attachment = ?, is_signed = ?,
+         is_encrypted = ?, is_list = ?, is_personal = ?, is_calendar = ?, body = ?, embed = ?,
+         attachments_text = ?, headers_json = ?, content_hash = ?, raw_size = ?, raw = ?,
+         source = ?, imap_account = ?, imap_folder = ?, imap_uid_validity = ?, imap_uid = ?, updated_at = ?
+       WHERE id = ?`,
+    ).run(
+      parsed.messageId || null,
+      parsed.subject,
+      parsed.fromName,
+      parsed.fromEmail,
+      parsed.fromText,
+      parsed.toText,
+      parsed.ccText,
+      parsed.bccText,
+      parsed.replyToText,
+      addressesJson,
+      dateMs,
+      parsed.priority,
+      parsed.listId,
+      parsed.inReplyTo,
+      referencesText,
+      threadId,
+      folder,
+      emailRef(id),
+      `email-${id}`,
+      totalSize,
+      parsed.dateMs ?? now,
+      now,
+      flags,
+      isNew,
+      parsed.attachments.length > 0 ? 1 : 0,
+      parsed.isSigned ? 1 : 0,
+      parsed.isEncrypted ? 1 : 0,
+      isList ? 1 : 0,
+      isPersonal ? 1 : 0,
+      parsed.isCalendar ? 1 : 0,
+      parsed.body,
+      parsed.embed,
+      parsed.attachmentsText,
+      headersJson,
+      parsed.contentHash,
+      parsed.rawSize,
+      raw,
+      source,
+      meta.imap?.account ?? null,
+      meta.imap?.folder ?? null,
+      meta.imap?.uidValidity ?? null,
+      meta.imap?.uid ?? null,
+      now,
+      id,
+    );
+    db.query("DELETE FROM email_parts WHERE message_id = ?").run(id);
+  } else {
+    const tempPath = `pending:${randomUUID()}`;
+    const row = db
+      .query<{ id: number }, (string | number | Buffer | null)[]>(
+        `INSERT INTO email_messages
+           (message_id, subject, from_name, from_email, from_text, to_text, cc_text, bcc_text, reply_to_text,
+            addresses_json, date_ms, priority, list_id, in_reply_to, references_text, thread_id, maildir, path,
+            filename, size, mtime_ms, ctime_ms, maildir_flags, is_new, has_attachment, is_signed, is_encrypted,
+            is_list, is_personal, is_calendar, body, embed, attachments_text, headers_json, content_hash, raw_size,
+            raw, source, imap_account, imap_folder, imap_uid_validity, imap_uid, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           RETURNING id`,
+      )
+      .get(
         parsed.messageId || null,
         parsed.subject,
         parsed.fromName,
@@ -327,13 +447,14 @@ function upsertEmail(
         parsed.inReplyTo,
         referencesText,
         threadId,
-        file.maildir,
-        file.filename,
-        file.size,
-        file.mtimeMs,
-        file.ctimeMs,
-        fileContentFlags,
-        file.isNew ? 1 : 0,
+        folder,
+        tempPath,
+        "email.eml",
+        totalSize,
+        parsed.dateMs ?? now,
+        now,
+        flags,
+        isNew,
         parsed.attachments.length > 0 ? 1 : 0,
         parsed.isSigned ? 1 : 0,
         parsed.isEncrypted ? 1 : 0,
@@ -346,87 +467,136 @@ function upsertEmail(
         headersJson,
         parsed.contentHash,
         parsed.rawSize,
+        raw,
+        source,
+        meta.imap?.account ?? null,
+        meta.imap?.folder ?? null,
+        meta.imap?.uidValidity ?? null,
+        meta.imap?.uid ?? null,
         now,
-        id,
+        now,
       );
-      db.query("DELETE FROM email_parts WHERE message_id = ?").run(id);
-    } else {
-      const row = db
-        .query<{ id: number }, (string | number | null)[]>(
-          `INSERT INTO email_messages
-             (message_id, subject, from_name, from_email, from_text, to_text, cc_text, bcc_text, reply_to_text,
-              addresses_json, date_ms, priority, list_id, in_reply_to, references_text, thread_id, maildir, path,
-              filename, size, mtime_ms, ctime_ms, maildir_flags, is_new, has_attachment, is_signed, is_encrypted,
-              is_list, is_personal, is_calendar, body, embed, attachments_text, headers_json, content_hash, raw_size,
-              created_at, updated_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-             RETURNING id`,
-        )
-        .get(
-          parsed.messageId || null,
-          parsed.subject,
-          parsed.fromName,
-          parsed.fromEmail,
-          parsed.fromText,
-          parsed.toText,
-          parsed.ccText,
-          parsed.bccText,
-          parsed.replyToText,
-          addressesJson,
-          dateMs,
-          parsed.priority,
-          parsed.listId,
-          parsed.inReplyTo,
-          referencesText,
-          threadId,
-          file.maildir,
-          file.path,
-          file.filename,
-          file.size,
-          file.mtimeMs,
-          file.ctimeMs,
-          fileContentFlags,
-          file.isNew ? 1 : 0,
-          parsed.attachments.length > 0 ? 1 : 0,
-          parsed.isSigned ? 1 : 0,
-          parsed.isEncrypted ? 1 : 0,
-          isList ? 1 : 0,
-          isPersonal ? 1 : 0,
-          parsed.isCalendar ? 1 : 0,
-          parsed.body,
-          parsed.embed,
-          parsed.attachmentsText,
-          headersJson,
-          parsed.contentHash,
-          parsed.rawSize,
-          now,
-          now,
-        );
-      if (!row) throw new Error("failed to insert email message");
-      id = row.id;
-      inserted = true;
+    if (!row) throw new Error("failed to insert email message");
+    id = row.id;
+    db.query("UPDATE email_messages SET path = ?, filename = ? WHERE id = ?").run(
+      emailRef(id),
+      `email-${id}`,
+      id,
+    );
+    inserted = true;
+  }
+  for (const part of parsed.parts) {
+    db.query(
+      `INSERT INTO email_parts (message_id, part_index, mime_type, filename, content_id, disposition, is_attachment, size)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(
+      id,
+      part.partIndex,
+      part.mimeType,
+      part.filename,
+      part.contentId,
+      part.disposition,
+      part.isAttachment ? 1 : 0,
+      part.size,
+    );
+  }
+  return { id, inserted };
+}
+
+export async function storeEmailBuffer(
+  db: Database,
+  raw: Buffer,
+  options: StoreEmailOptions = {},
+): Promise<{ id: number; inserted: boolean }> {
+  const settings = getEmailSettings(db);
+  if (!settings) throw new Error("email store not initialized; run 'phi email init'");
+  const parsed = await parseRawEmail(raw);
+  if (settings.enableExtractors) parsed.embed = extractEmbeddedText(parsed);
+  const threadMap = loadThreadMap(db);
+  db.exec("BEGIN");
+  try {
+    const result = upsertParsedEmail(db, raw, parsed, options, settings, threadMap);
+    db.exec("COMMIT");
+    if (options.rebuildContacts !== false) rebuildContacts(db, settings);
+    return result;
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+export async function storeImapMessages(
+  db: Database,
+  identity: { account: string; folder: string; uidValidity: number; logicalFolder: string },
+  messages: ImapRawMessage[],
+  options: { rebuildContacts?: boolean } = {},
+): Promise<{ inserted: number; updated: number; errors: string[] }> {
+  const settings = getEmailSettings(db);
+  if (!settings) throw new Error("email store not initialized; run 'phi email init'");
+  const parsedMessages: Array<{ raw: Buffer; parsed: ParsedEmail; uid: number; flags: string }> =
+    [];
+  const errors: string[] = [];
+  for (const message of messages) {
+    try {
+      const parsed = await parseRawEmail(message.raw);
+      if (settings.enableExtractors) parsed.embed = extractEmbeddedText(parsed);
+      const flags = formatFlagLetters(message.flags);
+      parsedMessages.push({ raw: message.raw, parsed, uid: message.uid, flags });
+    } catch (error) {
+      errors.push(`UID ${message.uid}: ${error instanceof Error ? error.message : String(error)}`);
     }
-    for (const part of parsed.parts) {
-      db.query(
-        `INSERT INTO email_parts (message_id, part_index, mime_type, filename, content_id, disposition, is_attachment, size)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      ).run(
-        id,
-        part.partIndex,
-        part.mimeType,
-        part.filename,
-        part.contentId,
-        part.disposition,
-        part.isAttachment ? 1 : 0,
-        part.size,
+  }
+  if (parsedMessages.length === 0) return { inserted: 0, updated: 0, errors };
+  const threadMap = loadThreadMap(db);
+  let inserted = 0;
+  let updated = 0;
+  db.exec("BEGIN");
+  try {
+    for (const item of parsedMessages) {
+      const result = upsertParsedEmail(
+        db,
+        item.raw,
+        item.parsed,
+        {
+          folder: identity.logicalFolder,
+          flags: item.flags,
+          source: "imap",
+          imap: {
+            account: identity.account,
+            folder: identity.folder,
+            uidValidity: identity.uidValidity,
+            uid: item.uid,
+          },
+        },
+        settings,
+        threadMap,
       );
+      if (result.inserted) inserted += 1;
+      else updated += 1;
     }
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
     throw error;
   }
-  return { id, inserted };
+  if (options.rebuildContacts) rebuildContacts(db, settings);
+  return { inserted, updated, errors };
+}
+
+function formatFlagLetters(flags: string[]): string {
+  const map: Record<string, string> = {
+    "\\seen": "S",
+    "\\answered": "R",
+    "\\flagged": "F",
+    "\\deleted": "T",
+    "\\draft": "D",
+  };
+  const letters = new Set<string>();
+  for (const flag of flags) {
+    const letter = map[flag.toLowerCase()];
+    if (letter) letters.add(letter);
+  }
+  return [...letters].sort().join("");
 }
 
 export async function emailIndex(
@@ -434,130 +604,75 @@ export async function emailIndex(
   options: EmailIndexOptions = {},
 ): Promise<EmailIndexResult> {
   const settings = getEmailSettings(db);
-  if (!settings)
-    throw new Error("email store not initialized; run 'phi email init --maildir <path>'");
-  const result: EmailIndexResult = {
-    total: 0,
-    indexed: 0,
-    updated: 0,
-    unchanged: 0,
-    removed: 0,
-    skipped: 0,
-    errors: [],
-  };
-  const existingRows = db
+  if (!settings) throw new Error("email store not initialized; run 'phi email init'");
+  void options;
+  const rows = db
     .query<
       {
         id: number;
-        path: string;
-        size: number;
-        mtime_ms: number;
-        ctime_ms: number;
-        content_hash: string;
+        raw: Uint8Array | null;
+        maildir: string;
+        maildir_flags: string;
+        is_new: number;
+        source: string;
+        imap_account: string | null;
+        imap_folder: string | null;
+        imap_uid_validity: number | null;
+        imap_uid: number | null;
       },
       []
-    >("SELECT id, path, size, mtime_ms, ctime_ms, content_hash FROM email_messages")
-    .all();
-  const existingByPath = new Map(existingRows.map((row) => [row.path, row]));
-  const existingCount = existingRows.length;
-  const scan = scanMaildir(settings.maildir, {
-    skipNoUpdate: existingCount > 0 && !options.reindex,
-  });
-  result.total = scan.files.length;
-
-  if (options.reindex) {
-    db.exec("DELETE FROM email_message_labels");
-    db.exec("DELETE FROM email_parts");
-    db.exec("DELETE FROM email_messages");
-    db.exec("DELETE FROM email_contacts");
-    db.exec("DELETE FROM email_folders");
-    existingByPath.clear();
-  }
-
-  const folderStates = new Map(
-    db
-      .query<{ path: string; mtime_ms: number }, []>("SELECT path, mtime_ms FROM email_folders")
-      .all()
-      .map((row) => [row.path, row.mtime_ms]),
-  );
-
-  const threadMap = new Map<string, string>();
-  for (const row of db
-    .query<{ message_id: string | null; thread_id: string | null }, []>(
-      "SELECT message_id, thread_id FROM email_messages WHERE thread_id IS NOT NULL",
+    >(
+      `SELECT id, raw, maildir, maildir_flags, is_new, source, imap_account, imap_folder,
+              imap_uid_validity, imap_uid FROM email_messages ORDER BY id`,
     )
-    .all()) {
-    if (row.message_id && row.thread_id) threadMap.set(row.message_id, row.thread_id);
-  }
-
-  const seenPaths = new Set<string>();
-  const folderMtimes = new Map<string, { maildir: string; mtimeMs: number }>();
-
-  for (const folder of scan.folders) {
-    folderMtimes.set(folder.absPath, { maildir: folder.maildir, mtimeMs: folder.mtimeMs });
-  }
-
-  for (const file of scan.files) seenPaths.add(file.path);
-
-  for (const file of scan.files) {
-    const folderMtime = folderMtimes.get(file.folderAbs)?.mtimeMs;
-    const previousFolderMtime = folderStates.get(file.maildir);
-    if (
-      options.lazycheck &&
-      !options.reindex &&
-      folderMtime !== undefined &&
-      previousFolderMtime !== undefined &&
-      folderMtime === previousFolderMtime &&
-      existingByPath.has(file.path)
-    ) {
-      result.unchanged += 1;
-      continue;
-    }
-    const existing = existingByPath.get(file.path);
-    if (
-      existing &&
-      !options.reindex &&
-      existing.size === file.size &&
-      existing.mtime_ms === file.mtimeMs
-    ) {
-      result.unchanged += 1;
-      continue;
-    }
-    if (file.size > settings.maxMessageSize) {
-      result.skipped += 1;
-      result.errors.push(`skipped oversized message: ${file.path}`);
-      continue;
-    }
+    .all();
+  const result: EmailIndexResult = { total: rows.length, updated: 0, errors: [] };
+  const threadMap = loadThreadMap(db);
+  for (const row of rows) {
+    if (!row.raw) continue;
     try {
-      const raw = readFileSync(file.path);
+      const raw = Buffer.from(row.raw);
       const parsed = await parseRawEmail(raw);
-      const upserted = upsertEmail(db, parsed, file, settings, threadMap);
-      if (upserted.inserted) result.indexed += 1;
-      else result.updated += 1;
+      if (settings.enableExtractors) parsed.embed = extractEmbeddedText(parsed);
+      db.exec("BEGIN");
+      try {
+        upsertParsedEmail(
+          db,
+          raw,
+          parsed,
+          {
+            folder: row.maildir,
+            flags: row.maildir_flags,
+            isNew: Boolean(row.is_new),
+            source: row.source as StoreEmailOptions["source"],
+            imap:
+              row.imap_account &&
+              row.imap_folder &&
+              row.imap_uid_validity !== null &&
+              row.imap_uid !== null
+                ? {
+                    account: row.imap_account,
+                    folder: row.imap_folder,
+                    uidValidity: row.imap_uid_validity,
+                    uid: row.imap_uid,
+                  }
+                : undefined,
+          },
+          settings,
+          threadMap,
+          row.id,
+        );
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+      result.updated += 1;
     } catch (error) {
-      result.skipped += 1;
-      const message = error instanceof Error ? error.message : String(error);
-      result.errors.push(`${file.path}: ${message}`);
+      result.errors.push(
+        `message ${row.id}: ${error instanceof Error ? error.message : String(error)}`,
+      );
     }
-  }
-
-  if (!options.nocleanup && !options.reindex) {
-    const skippedPrefixes = scan.skippedDirs.map((dir) => `${path.resolve(dir)}${path.sep}`);
-    for (const row of existingRows) {
-      if (seenPaths.has(row.path)) continue;
-      if (skippedPrefixes.some((prefix) => path.resolve(row.path).startsWith(prefix))) continue;
-      db.query("DELETE FROM email_messages WHERE id = ?").run(row.id);
-      result.removed += 1;
-    }
-  }
-
-  const now = Date.now();
-  for (const [folderAbs, info] of folderMtimes) {
-    db.query(
-      `INSERT INTO email_folders (path, maildir, mtime_ms, scanned_at)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT(path) DO UPDATE SET maildir = excluded.maildir, mtime_ms = excluded.mtime_ms, scanned_at = excluded.scanned_at`,
-    ).run(folderAbs, info.maildir, info.mtimeMs, now);
   }
   rebuildContacts(db, settings);
   return result;
@@ -567,59 +682,24 @@ export async function addEmailFile(
   db: Database,
   filePath: string,
 ): Promise<{ id: number; inserted: boolean }> {
-  const settings = getEmailSettings(db);
-  if (!settings)
-    throw new Error("email store not initialized; run 'phi email init --maildir <path>'");
   const absolute = path.resolve(filePath);
-  if (!path.isAbsolute(filePath)) throw new Error(`file path must be absolute: ${filePath}`);
-  const stat = statSync(absolute);
-  if (!stat.isFile()) throw new Error(`not a file: ${absolute}`);
-  const folderAbs = path.dirname(path.dirname(absolute));
-  if (
-    !absolute.includes(`${path.sep}cur${path.sep}`) &&
-    !absolute.includes(`${path.sep}new${path.sep}`)
-  ) {
-    throw new Error(
-      `not a Maildir message path (expected .../cur/<file> or .../new/<file>): ${absolute}`,
-    );
-  }
-  const filename = path.basename(absolute);
-  const subdir = absolute.includes(`${path.sep}new${path.sep}`) ? "new" : "cur";
-  const parsedName = parseMaildirFilename(filename);
-  const maildir = maildirRelative(settings.maildir, folderAbs);
-  const file: MaildirFile = {
-    path: absolute,
-    folderAbs,
-    maildir,
-    subdir,
-    filename,
-    basename: parsedName.basename,
-    flags: subdir === "new" ? "" : parsedName.flags,
-    isNew: subdir === "new",
-    size: stat.size,
-    mtimeMs: Math.round(stat.mtimeMs),
-    ctimeMs: Math.round(stat.ctimeMs),
-  };
-  const threadMap = new Map<string, string>();
-  for (const row of db
-    .query<{ message_id: string | null; thread_id: string | null }, []>(
-      "SELECT message_id, thread_id FROM email_messages WHERE thread_id IS NOT NULL",
-    )
-    .all()) {
-    if (row.message_id && row.thread_id) threadMap.set(row.message_id, row.thread_id);
+  if (!existsSync(absolute) || !statSync(absolute).isFile()) {
+    throw new Error(`not a file: ${absolute}`);
   }
   const raw = readFileSync(absolute);
-  const parsed = await parseRawEmail(raw);
-  if (settings.enableExtractors) parsed.embed = extractEmbeddedText(parsed);
-  const upserted = upsertEmail(db, parsed, file, settings, threadMap);
-  rebuildContacts(db, settings);
-  return upserted;
+  return storeEmailBuffer(db, raw, {
+    folder: "/imported",
+    source: "file",
+    rebuildContacts: true,
+  });
 }
 
-export function removeEmailFiles(db: Database, files: string[]): number {
+export function removeEmailMessages(db: Database, refs: Array<string | number>): number {
   let removed = 0;
-  for (const file of files) {
-    const result = db.query("DELETE FROM email_messages WHERE path = ?").run(path.resolve(file));
+  for (const ref of refs) {
+    const id = parseEmailRef(ref);
+    if (id === null) continue;
+    const result = db.query("DELETE FROM email_messages WHERE id = ?").run(id);
     removed += Number(result.changes);
   }
   const settings = getEmailSettings(db);
@@ -628,14 +708,18 @@ export function removeEmailFiles(db: Database, files: string[]): number {
 }
 
 export function getEmailRowById(db: Database, id: number): EmailRow | null {
-  return db.query<EmailRow, [number]>("SELECT * FROM email_messages WHERE id = ?").get(id) ?? null;
+  return (
+    db
+      .query<EmailRow, [number]>(`SELECT ${EMAIL_ROW_COLUMNS} FROM email_messages WHERE id = ?`)
+      .get(id) ?? null
+  );
 }
 
 export function getEmailRowByPath(db: Database, filePath: string): EmailRow | null {
   return (
     db
-      .query<EmailRow, [string]>("SELECT * FROM email_messages WHERE path = ?")
-      .get(path.resolve(filePath)) ?? null
+      .query<EmailRow, [string]>(`SELECT ${EMAIL_ROW_COLUMNS} FROM email_messages WHERE path = ?`)
+      .get(filePath.trim()) ?? null
   );
 }
 
@@ -643,9 +727,19 @@ export function getEmailRowByMessageId(db: Database, messageId: string): EmailRo
   const normalized = messageId.replace(/^<|>$/g, "");
   return (
     db
-      .query<EmailRow, [string]>("SELECT * FROM email_messages WHERE message_id = ? LIMIT 1")
+      .query<EmailRow, [string]>(
+        `SELECT ${EMAIL_ROW_COLUMNS} FROM email_messages WHERE message_id = ? LIMIT 1`,
+      )
       .get(normalized) ?? null
   );
+}
+
+export function getEmailRaw(db: Database, id: number): Buffer | null {
+  const row = db
+    .query<{ raw: Uint8Array | null }, [number]>("SELECT raw FROM email_messages WHERE id = ?")
+    .get(id);
+  if (!row?.raw) return null;
+  return Buffer.from(row.raw);
 }
 
 export function getEmailParts(db: Database, messageId: number): EmailPartRow[] {
@@ -765,7 +859,7 @@ export function rebuildContacts(db: Database, settings: EmailSettings): void {
 export function getContacts(db: Database): ContactRow[] {
   return db
     .query<ContactRow, []>(
-      "SELECT email, name, display, last_seen, personal, frequency FROM email_contacts ORDER BY email",
+      "SELECT email, name, display, last_seen, personal, frequency FROM email_contacts ORDER BY frequency DESC, last_seen DESC, email ASC",
     )
     .all();
 }

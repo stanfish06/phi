@@ -171,7 +171,7 @@ enabled = false
         tls: true,
         username: "me@gmail.com",
         password: "app-password",
-        maildir: "gmail",
+        folderPrefix: "gmail",
         folders: ["INBOX", "[Gmail]/All Mail"],
         pollIntervalSeconds: 30,
       },
@@ -199,7 +199,9 @@ password_env = "PASS"
 maildir = "../escape"
 `,
     );
-    expect(() => loadConfig({ configPath, env: { HOME: dir, PASS: "secret" } })).toThrow("maildir");
+    expect(() => loadConfig({ configPath, env: { HOME: dir, PASS: "secret" } })).toThrow(
+      "folder_prefix",
+    );
 
     writeFileSync(
       configPath,

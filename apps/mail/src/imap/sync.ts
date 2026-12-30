@@ -1,16 +1,13 @@
-import { existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { randomBytes } from "node:crypto";
-import path from "node:path";
 import type { Database } from "bun:sqlite";
 import type { ImapAccountConfig } from "@phi/shared";
-import { sortFlags } from "../email/maildir";
-import { emailIndex, getEmailSettings, type EmailIndexResult } from "../email/store";
+import { getEmailSettings, normalizeFolder, rebuildContacts } from "../email/store";
 import {
   formatImapFlags,
   ImapClient,
   type ImapFetchedMessage,
   type ImapFlagsMessage,
 } from "./client";
+import { storeImapMessages, type ImapRawMessage } from "../email/store";
 
 export interface ImapFolderState {
   account: string;
@@ -22,15 +19,6 @@ export interface ImapFolderState {
   lastError: string | null;
 }
 
-export interface ImapMapping {
-  account: string;
-  folder: string;
-  uidValidity: number;
-  uid: number;
-  filePath: string;
-  flags: string;
-}
-
 export interface ImapFolderSyncResult {
   account: string;
   folder: string;
@@ -40,6 +28,8 @@ export interface ImapFolderSyncResult {
   exists: number;
   fetched: number;
   flagsUpdated: number;
+  recovered: boolean;
+  errors: string[];
 }
 
 export interface ImapSyncLoggerEvent {
@@ -48,17 +38,26 @@ export interface ImapSyncLoggerEvent {
   fields?: Record<string, unknown>;
 }
 
+export interface ImapSyncProgress {
+  phase: "fetch" | "index";
+  account?: string;
+  folder?: string;
+  fetched?: number;
+  uid?: number;
+}
+
 export interface ImapSyncOptions {
   full?: boolean;
   signal?: AbortSignal;
   logger?: (event: ImapSyncLoggerEvent) => void;
+  onProgress?: (progress: ImapSyncProgress) => void;
   timeoutMs?: number;
+  batchSize?: number;
 }
 
 export interface ImapSyncResult {
   folders: ImapFolderSyncResult[];
   errors: string[];
-  index: EmailIndexResult | null;
 }
 
 function getFolderState(db: Database, account: string, folder: string): ImapFolderState | null {
@@ -126,291 +125,170 @@ function upsertFolderState(
   );
 }
 
-function getMappings(
-  db: Database,
-  account: string,
-  folder: string,
-  uidValidity: number,
-): Map<number, ImapMapping> {
-  const rows = db
-    .query<
-      {
-        account: string;
-        folder: string;
-        uid_validity: number;
-        uid: number;
-        file_path: string;
-        flags: string;
-      },
-      [string, string, number]
-    >(
-      `SELECT account, folder, uid_validity, uid, file_path, flags
-       FROM email_imap_messages
-       WHERE account = ? AND folder = ? AND uid_validity = ?`,
-    )
-    .all(account, folder, uidValidity);
-  return new Map(
-    rows.map((row) => [
-      row.uid,
-      {
-        account: row.account,
-        folder: row.folder,
-        uidValidity: row.uid_validity,
-        uid: row.uid,
-        filePath: row.file_path,
-        flags: row.flags,
-      },
-    ]),
-  );
-}
-
-function upsertMapping(
-  db: Database,
-  mapping: {
-    account: string;
-    folder: string;
-    uidValidity: number;
-    uid: number;
-    filePath: string;
-    flags: string;
-  },
-): void {
-  db.query(
-    `INSERT INTO email_imap_messages
-       (account, folder, uid_validity, uid, file_path, flags, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(account, folder, uid_validity, uid) DO UPDATE SET
-       file_path = excluded.file_path,
-       flags = excluded.flags,
-       updated_at = excluded.updated_at`,
-  ).run(
-    mapping.account,
-    mapping.folder,
-    mapping.uidValidity,
-    mapping.uid,
-    mapping.filePath,
-    mapping.flags,
-    Date.now(),
-  );
-}
-
-function deleteMapping(db: Database, mapping: ImapMapping): void {
-  db.query(
-    `DELETE FROM email_imap_messages
-     WHERE account = ? AND folder = ? AND uid_validity = ? AND uid = ?`,
-  ).run(mapping.account, mapping.folder, mapping.uidValidity, mapping.uid);
-}
-
-function ensureMaildir(folderAbs: string): void {
-  mkdirSync(folderAbs, { recursive: true, mode: 0o755 });
-  for (const subdir of ["cur", "new", "tmp"]) {
-    mkdirSync(path.join(folderAbs, subdir), { recursive: true, mode: 0o755 });
-  }
-}
-
 export function folderDirectoryName(folder: string): string {
   const cleaned = folder.replaceAll("/", ".").replaceAll("\\", ".").replaceAll("\0", "").trim();
   const safe = cleaned.replace(/^\.+/, "_");
   return safe || "INBOX";
 }
 
-export function imapFolderPath(
-  maildirRoot: string,
-  account: ImapAccountConfig,
-  folder: string,
-): string {
-  return path.join(maildirRoot, account.maildir, folderDirectoryName(folder));
+export function logicalFolderPath(account: ImapAccountConfig, folder: string): string {
+  const prefix = account.folderPrefix || account.name;
+  return normalizeFolder(`/${prefix}/${folderDirectoryName(folder)}`);
 }
 
-function removeSyncedFolder(
-  db: Database,
-  accountName: string,
-  folder: string,
-  root: string,
-  account: ImapAccountConfig,
-): void {
-  const mappingRows = db
-    .query<
-      { uid_validity: number; uid: number; file_path: string; flags: string },
-      [string, string]
-    >(
-      `SELECT uid_validity, uid, file_path, flags FROM email_imap_messages
-       WHERE account = ? AND folder = ?`,
-    )
-    .all(accountName, folder);
-  const accountRoot = path.resolve(root, account.maildir);
-  for (const row of mappingRows) {
-    const mapping: ImapMapping = {
-      account: accountName,
-      folder,
-      uidValidity: row.uid_validity,
-      uid: row.uid,
-      filePath: row.file_path,
-      flags: row.flags,
-    };
-    const resolved = path.resolve(mapping.filePath);
-    if (resolved.startsWith(`${accountRoot}${path.sep}`)) {
-      try {
-        unlinkSync(resolved);
-      } catch {
-        // file may already be gone
-      }
+function compressUidSet(uids: number[]): string {
+  const sorted = [...new Set(uids)].sort((a, b) => a - b);
+  const parts: string[] = [];
+  let index = 0;
+  while (index < sorted.length) {
+    const start = sorted[index] as number;
+    let end = start;
+    while (index + 1 < sorted.length && (sorted[index + 1] as number) === end + 1) {
+      index += 1;
+      end = sorted[index] as number;
     }
-    db.query("DELETE FROM email_messages WHERE path = ?").run(resolved);
-    deleteMapping(db, mapping);
+    parts.push(start === end ? `${start}` : `${start}:${end}`);
+    index += 1;
   }
-  db.query("DELETE FROM email_imap_messages WHERE account = ? AND folder = ?").run(
-    accountName,
+  return parts.join(",");
+}
+
+function deleteFolderMessages(db: Database, account: string, folder: string): void {
+  db.query("DELETE FROM email_messages WHERE imap_account = ? AND imap_folder = ?").run(
+    account,
     folder,
   );
 }
 
-function writeMaildirMessage(folderAbs: string, uid: number, flags: string, body: Buffer): string {
-  const curDir = path.join(folderAbs, "cur");
-  const tmpDir = path.join(folderAbs, "tmp");
-  mkdirSync(curDir, { recursive: true });
-  mkdirSync(tmpDir, { recursive: true });
-  const filename = `imap-${uid}:2,${sortFlags(flags)}`;
-  const target = path.join(curDir, filename);
-  const temp = path.join(
-    tmpDir,
-    `imap-${uid}.${process.pid}.${Date.now()}.${randomBytes(4).toString("hex")}.tmp`,
-  );
-  writeFileSync(temp, body, { mode: 0o600 });
-  renameSync(temp, target);
-  return target;
+function loadExistingImapRows(
+  db: Database,
+  account: string,
+  folder: string,
+  uidValidity: number,
+): Map<number, { id: number; flags: string }> {
+  const rows = db
+    .query<{ id: number; imap_uid: number; maildir_flags: string }, [string, string, number]>(
+      `SELECT id, imap_uid, maildir_flags FROM email_messages
+       WHERE imap_account = ? AND imap_folder = ? AND imap_uid_validity = ?`,
+    )
+    .all(account, folder, uidValidity);
+  return new Map(rows.map((row) => [row.imap_uid, { id: row.id, flags: row.maildir_flags }]));
 }
 
-function syncFolder(
+async function syncFolder(
   db: Database,
   client: ImapClient,
   account: ImapAccountConfig,
   folder: string,
-  root: string,
   options: ImapSyncOptions,
 ): Promise<ImapFolderSyncResult> {
-  return syncFolderInner(db, client, account, folder, root, options);
-}
-
-async function syncFolderInner(
-  db: Database,
-  client: ImapClient,
-  account: ImapAccountConfig,
-  folder: string,
-  root: string,
-  options: ImapSyncOptions,
-): Promise<ImapFolderSyncResult> {
-  const folderAbs = imapFolderPath(root, account, folder);
-  ensureMaildir(folderAbs);
   const selected = await client.select(folder);
   if (selected.uidValidity === null) {
     throw new Error(`IMAP server did not report UIDVALIDITY for ${account.name}/${folder}`);
   }
   const uidValidity = selected.uidValidity;
+  const logicalFolder = logicalFolderPath(account, folder);
   const previous = getFolderState(db, account.name, folder);
+  const hasOtherValidity = Boolean(
+    db
+      .query<{ present: number }, [string, string, number]>(
+        `SELECT 1 AS present FROM email_messages
+         WHERE imap_account = ? AND imap_folder = ? AND imap_uid_validity != ? LIMIT 1`,
+      )
+      .get(account.name, folder, uidValidity),
+  );
   const reset =
     Boolean(options.full) ||
+    hasOtherValidity ||
     (previous !== null && previous.uidValidity !== null && previous.uidValidity !== uidValidity);
   if (reset) {
-    removeSyncedFolder(db, account.name, folder, root, account);
+    deleteFolderMessages(db, account.name, folder);
   }
+  const existing = reset
+    ? new Map<number, { id: number; flags: string }>()
+    : loadExistingImapRows(db, account.name, folder, uidValidity);
+  const recovered = !reset && previous === null && existing.size > 0;
 
-  const effectivePrevious = reset ? null : previous;
-  const lastUidBefore = effectivePrevious?.lastUid ?? 0;
-  const startUid = options.full || reset ? 1 : lastUidBefore + 1;
-  const uidNext = selected.uidNext;
-  const shouldFetch =
-    options.full || reset || (uidNext === null ? selected.exists > 0 : startUid < uidNext);
-  let fetched = 0;
-  let maxFetchedUid = 0;
-  let flagsUpdated = 0;
-  let stateLastUid = reset ? 0 : lastUidBefore;
-
-  if (shouldFetch) {
-    const range = reset || options.full ? "1:*" : `${startUid}:*`;
-    const currentMappings = getMappings(db, account.name, folder, uidValidity);
-    await client.uidFetchMessages(range, (message: ImapFetchedMessage) => {
-      const flags = formatImapFlags(message.flags);
-      const target = writeMaildirMessage(folderAbs, message.uid, flags, message.body);
-      const previousMapping = currentMappings.get(message.uid);
-      if (previousMapping && previousMapping.filePath !== target) {
-        const previousPath = path.resolve(previousMapping.filePath);
-        const accountRoot = path.resolve(root, account.maildir);
-        if (previousPath.startsWith(`${accountRoot}${path.sep}`)) {
-          try {
-            unlinkSync(previousPath);
-          } catch {
-            // old file already gone
-          }
-        }
-        db.query("DELETE FROM email_messages WHERE path = ?").run(previousPath);
-      }
-      upsertMapping(db, {
-        account: account.name,
-        folder,
-        uidValidity,
-        uid: message.uid,
-        filePath: target,
-        flags,
-      });
-      currentMappings.set(message.uid, {
-        account: account.name,
-        folder,
-        uidValidity,
-        uid: message.uid,
-        filePath: target,
-        flags,
-      });
-      fetched += 1;
-      if (message.uid > maxFetchedUid) maxFetchedUid = message.uid;
-    });
-    const uidNextFloor = uidNext !== null && uidNext > 0 ? uidNext - 1 : 0;
-    stateLastUid = Math.max(reset ? 0 : lastUidBefore, maxFetchedUid, uidNextFloor, stateLastUid);
-  } else {
-    stateLastUid = Math.max(stateLastUid, uidNext !== null && uidNext > 0 ? uidNext - 1 : 0);
-  }
-
-  upsertFolderState(db, {
-    account: account.name,
-    folder,
-    uidValidity,
-    uidNext,
-    lastUid: stateLastUid,
-    lastSyncAt: Date.now(),
-    lastError: null,
+  const serverFlags = new Map<number, string[]>();
+  await client.uidFetchFlags("1:*", (message: ImapFlagsMessage) => {
+    serverFlags.set(message.uid, message.flags);
   });
 
-  if (selected.exists > 0) {
-    const mappings = getMappings(db, account.name, folder, uidValidity);
-    await client.uidFetchFlags("1:*", (message: ImapFlagsMessage) => {
-      const mapping = mappings.get(message.uid);
-      if (!mapping) return;
-      const newFlags = formatImapFlags(message.flags);
-      if (newFlags === mapping.flags) return;
-      const oldPath = path.resolve(mapping.filePath);
-      if (!existsSync(oldPath)) return;
-      const curDir = path.join(folderAbs, "cur");
-      mkdirSync(curDir, { recursive: true });
-      const newPath = path.join(curDir, `imap-${message.uid}:2,${sortFlags(newFlags)}`);
-      if (newPath !== oldPath) {
-        renameSync(oldPath, newPath);
-        db.query(
-          `UPDATE email_messages
-           SET path = ?, filename = ?, maildir_flags = ?, updated_at = ?
-           WHERE path = ?`,
-        ).run(newPath, path.basename(newPath), sortFlags(newFlags), Date.now(), oldPath);
-      }
-      upsertMapping(db, {
+  let flagsUpdated = 0;
+  const missingUids: number[] = [];
+  for (const [uid, rawFlags] of serverFlags) {
+    const row = existing.get(uid);
+    const flags = formatImapFlags(rawFlags);
+    if (!row) {
+      missingUids.push(uid);
+      continue;
+    }
+    if (flags !== row.flags) {
+      const now = Date.now();
+      db.query(
+        `UPDATE email_messages
+         SET maildir_flags = ?, is_new = 0, ctime_ms = ?, updated_at = ?
+         WHERE id = ?`,
+      ).run(flags, now, now, row.id);
+      flagsUpdated += 1;
+    }
+  }
+  missingUids.sort((a, b) => a - b);
+
+  const maxServerUid = Math.max(0, ...serverFlags.keys());
+  const batchSize = Math.max(1, options.batchSize ?? 50);
+  let fetched = 0;
+  let lastUid = maxServerUid;
+  const parseErrors: string[] = [];
+
+  const persistState = () => {
+    upsertFolderState(db, {
+      account: account.name,
+      folder,
+      uidValidity,
+      uidNext: selected.uidNext,
+      lastUid,
+      lastSyncAt: Date.now(),
+      lastError: null,
+    });
+  };
+  persistState();
+
+  for (let index = 0; index < missingUids.length; index += batchSize) {
+    const batchUids = missingUids.slice(index, index + batchSize);
+    const batchMessages: ImapRawMessage[] = [];
+    const flagsByUid = new Map<number, string[]>();
+    for (const uid of batchUids) flagsByUid.set(uid, serverFlags.get(uid) ?? []);
+    await client.uidFetchMessages(compressUidSet(batchUids), (message: ImapFetchedMessage) => {
+      batchMessages.push({
+        uid: message.uid,
+        flags: message.flags.length > 0 ? message.flags : (flagsByUid.get(message.uid) ?? []),
+        raw: message.body,
+      });
+    });
+    const stored = await storeImapMessages(
+      db,
+      {
         account: account.name,
         folder,
         uidValidity,
-        uid: message.uid,
-        filePath: newPath,
-        flags: newFlags,
-      });
-      mapping.filePath = newPath;
-      mapping.flags = newFlags;
-      flagsUpdated += 1;
+        logicalFolder,
+      },
+      batchMessages,
+      { rebuildContacts: false },
+    );
+    fetched += stored.inserted + stored.updated;
+    for (const error of stored.errors) parseErrors.push(error);
+    if (batchUids.length > 0) {
+      lastUid = Math.max(lastUid, ...batchUids);
+    }
+    persistState();
+    options.onProgress?.({
+      phase: "fetch",
+      account: account.name,
+      folder,
+      fetched,
+      uid: lastUid,
     });
   }
 
@@ -418,11 +296,13 @@ async function syncFolderInner(
     account: account.name,
     folder,
     uidValidity,
-    uidNext,
-    lastUid: stateLastUid,
+    uidNext: selected.uidNext,
+    lastUid,
     exists: selected.exists,
     fetched,
     flagsUpdated,
+    recovered,
+    errors: parseErrors.map((error) => `${account.name}/${folder}: ${error}`),
   };
 }
 
@@ -431,13 +311,11 @@ export async function syncImapAccounts(
   accounts: ImapAccountConfig[],
   options: ImapSyncOptions = {},
 ): Promise<ImapSyncResult> {
-  const settings = getEmailSettings(db);
-  if (!settings) {
-    throw new Error("email store not initialized; run 'phi email init --maildir <path>'");
-  }
-  const result: ImapSyncResult = { folders: [], errors: [], index: null };
+  const emailSettings = getEmailSettings(db);
+  if (!emailSettings) throw new Error("email store not initialized; run 'phi email init'");
+  const result: ImapSyncResult = { folders: [], errors: [] };
   const log = options.logger ?? (() => {});
-  let needsIndex = false;
+  let needsContacts = false;
   for (const account of accounts) {
     let client: ImapClient | null = null;
     try {
@@ -452,9 +330,12 @@ export async function syncImapAccounts(
       });
       for (const folder of account.folders) {
         try {
-          const synced = await syncFolder(db, client, account, folder, settings.maildir, options);
+          const synced = await syncFolder(db, client, account, folder, options);
           result.folders.push(synced);
-          if (synced.fetched > 0 || synced.flagsUpdated > 0) needsIndex = true;
+          for (const error of synced.errors) result.errors.push(error);
+          if (synced.fetched > 0 || synced.flagsUpdated > 0 || synced.recovered) {
+            needsContacts = true;
+          }
           log({
             level: "info",
             msg: "imap folder synced",
@@ -464,12 +345,12 @@ export async function syncImapAccounts(
               fetched: synced.fetched,
               flagsUpdated: synced.flagsUpdated,
               lastUid: synced.lastUid,
+              recovered: synced.recovered,
             },
           });
         } catch (error) {
           const message = `${account.name}/${folder}: ${errorMessage(error)}`;
           result.errors.push(message);
-          needsIndex = true;
           log({
             level: "error",
             msg: "imap folder sync failed",
@@ -497,8 +378,9 @@ export async function syncImapAccounts(
       if (client) await client.logout();
     }
   }
-  if (needsIndex) {
-    result.index = await emailIndex(db);
+  if (needsContacts) {
+    options.onProgress?.({ phase: "index" });
+    rebuildContacts(db, emailSettings);
   }
   return result;
 }

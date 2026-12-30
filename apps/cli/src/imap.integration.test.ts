@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -115,8 +115,6 @@ describe("phi CLI IMAP sync", () => {
     tempDirs.push(dir);
     const home = path.join(dir, "home");
     mkdirSync(home, { recursive: true });
-    const maildir = path.join(dir, "Maildir");
-    mkdirSync(maildir, { recursive: true });
     const port = await startFakeImap([
       {
         uid: 11,
@@ -142,7 +140,7 @@ port = ${port}
 tls = false
 username = "me@gmail.com"
 password_env = "PHI_TEST_GMAIL_PASSWORD"
-maildir = "gmail"
+folder_prefix = "gmail"
 folders = ["INBOX"]
 poll_interval_seconds = 5
 `,
@@ -157,22 +155,44 @@ poll_interval_seconds = 5
     };
     const cfg = ["--config", configPath];
 
-    const init = await runCli(["email", "init", "--maildir", maildir], env);
+    const init = await runCli(["email", "init"], env);
     expect(init.code).toBe(0);
 
     const sync = await runCli(["email", "sync", "gmail", ...cfg], env);
     expect(sync.code).toBe(0);
     expect(sync.stdout).toContain("synced gmail/INBOX: fetched 2");
-    expect(sync.stdout).toContain("email index: indexed 2");
+    expect(existsSync(path.join(home, "Maildir"))).toBe(false);
+    expect(existsSync(path.join(dir, "Maildir"))).toBe(false);
 
     const find = await runCli(["email", "find", "subject:CLI", "--format", "json2", ...cfg], env);
     expect(find.code).toBe(0);
-    const parsed = JSON.parse(find.stdout) as Array<{ subject: string; maildir: string }>;
+    const parsed = JSON.parse(find.stdout) as Array<{
+      subject: string;
+      maildir: string;
+      path: string;
+    }>;
     expect(parsed.map((item) => item.subject).sort()).toEqual([
       "Second CLI message",
       "Sync CLI subject",
     ]);
     expect(parsed[0]?.maildir).toBe("/gmail/INBOX");
+    expect(parsed[0]?.path).toMatch(/^db:\/\/email\/\d+$/);
+
+    const pathRef = (
+      await runCli(["email", "find", "subject:Sync CLI", "-f", "l", ...cfg], env)
+    ).stdout.trim();
+    const view = await runCli(["email", "view", pathRef, ...cfg], env);
+    expect(view.code).toBe(0);
+    expect(view.stdout).toContain("Sync CLI subject");
+    expect(view.stdout).toContain("imap cli body");
+
+    const exportFile = path.join(dir, "top.md");
+    const exported = await runCli(
+      ["email", "export", "subject:Sync CLI", "--format", "md", "--output", exportFile, ...cfg],
+      env,
+    );
+    expect(exported.code).toBe(0);
+    expect(readFileSync(exportFile, "utf8")).toContain("# Sync CLI subject");
 
     const second = await runCli(["email", "sync", "gmail", ...cfg], env);
     expect(second.code).toBe(0);

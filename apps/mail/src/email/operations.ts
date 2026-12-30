@@ -1,18 +1,20 @@
-import { existsSync, mkdirSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import type { Database } from "bun:sqlite";
 import { parseRawEmail, parsePartsForExtract } from "./parser";
-import { FIELDS, FLAGS } from "./fields";
-import { getEmailSettings, getEmailRowByPath, type EmailRow } from "./store";
+import { FIELDS, FLAGS, sortFlags } from "./fields";
 import {
-  looksLikeMaildir,
-  maildirAbsolute,
-  maildirFileName,
-  maildirRelative,
-  sortFlags,
-} from "./maildir";
+  emailRef,
+  getEmailRaw,
+  getEmailRowById,
+  getEmailRowByPath,
+  getEmailSettings,
+  normalizeFolder,
+  parseEmailRef,
+  type EmailRow,
+} from "./store";
 
 export interface ViewOptions {
   format?: "plain" | "html" | "sexp";
@@ -261,10 +263,9 @@ function mkdirTempDir(): string {
 }
 
 export interface MoveOptions {
-  src: string;
+  src: string | number;
   dest?: string;
   flags?: string;
-  changeName?: boolean;
   updateDups?: boolean;
   dryRun?: boolean;
 }
@@ -308,133 +309,80 @@ function applyFlags(
   return { flags: sortFlags(input), isNew: false };
 }
 
-function moveOneRow(
-  root: string,
-  row: EmailRow,
-  targetFolderAbs: string,
-  permissions: { changeName?: boolean; newBasename?: string },
-  newFlags: { flags: string; isNew: boolean } | null,
-): { newPath: string; newMaildir: string; flags: string; isNew: boolean; filename: string } {
-  const sourceFolder = path.dirname(path.dirname(row.path));
-  const folderAbs = targetFolderAbs || sourceFolder;
-  const srcParsed = path.basename(row.path);
-  const suffixIndex = srcParsed.search(/(?::2,|!2,|;2,)/);
-  const oldBasename = suffixIndex >= 0 ? srcParsed.slice(0, suffixIndex) : srcParsed;
-  const basename = permissions.newBasename ?? oldBasename;
-  const flags = newFlags ? newFlags.flags : row.maildir_flags;
-  const isNew = newFlags ? newFlags.isNew : Boolean(row.is_new);
-  const filename = newFlags ? maildirFileName(basename, flags, isNew) : path.basename(row.path);
-  const newPath = path.join(folderAbs, isNew ? "new" : "cur", filename);
-  return {
-    newPath,
-    newMaildir: maildirRelative(root, folderAbs),
-    flags,
-    isNew,
-    filename,
-  };
+export function loadEmailRow(db: Database, ref: string | number): EmailRow | null {
+  const id = parseEmailRef(ref);
+  if (id !== null) return getEmailRowById(db, id);
+  return getEmailRowByPath(db, String(ref));
 }
 
-export function moveEmailFile(
+export function getEmailRawByRef(db: Database, ref: string | number): Buffer | null {
+  const row = loadEmailRow(db, ref);
+  return row ? getEmailRaw(db, row.id) : null;
+}
+
+export function moveEmailMessage(
   db: Database,
   options: MoveOptions,
-): { path: string; changed: boolean } {
-  const settings = getEmailSettings(db);
-  if (!settings)
-    throw new Error("email store not initialized; run 'phi email init --maildir <path>'");
-  const root = settings.maildir;
-  const src = path.resolve(options.src);
-  const row = getEmailRowByPath(db, src);
-  if (!row) throw new Error(`message not found in email store: ${src}`);
-  if (!existsSync(src)) throw new Error(`source message file does not exist: ${src}`);
-  const srcFolder = path.dirname(path.dirname(src));
-  const targetFolderAbs = options.dest ? resolveTargetFolder(root, options.dest) : srcFolder;
-  if (!looksLikeMaildir(maildirAbsolute(root, maildirRelative(root, targetFolderAbs)))) {
-    // resolveTargetFolder creates/checks below; keep explicit
-  }
-  if (
-    !existsSync(path.join(targetFolderAbs, "cur")) ||
-    !existsSync(path.join(targetFolderAbs, "new"))
-  ) {
-    throw new Error(`destination is not a Maildir (missing cur/new): ${targetFolderAbs}`);
-  }
-  const newFlags = options.flags
+): { path: string; maildir: string; flags: string; isNew: boolean; changed: boolean } {
+  const row = loadEmailRow(db, options.src);
+  if (!row) throw new Error(`message not found in email store: ${options.src}`);
+  const targetFolder = options.dest ? normalizeFolder(options.dest) : row.maildir;
+  const updatedFlags = options.flags
     ? applyFlags(row.maildir_flags, Boolean(row.is_new), options.flags)
-    : null;
-  const newBasename = options.changeName
-    ? `${Math.floor(Date.now() / 1000)}.${randomBytes(6).toString("hex")}.phi`
-    : undefined;
-  const target = moveOneRow(root, row, targetFolderAbs, { newBasename }, newFlags);
-  const changed = target.newPath !== src;
-  if (!changed) return { path: src, changed: false };
-  if (options.dryRun) return { path: target.newPath, changed: true };
-  if (existsSync(target.newPath)) throw new Error(`destination already exists: ${target.newPath}`);
-  renameSync(src, target.newPath);
-  const stat = statSync(target.newPath);
+    : { flags: row.maildir_flags, isNew: Boolean(row.is_new) };
+  const changed =
+    targetFolder !== row.maildir ||
+    updatedFlags.flags !== row.maildir_flags ||
+    updatedFlags.isNew !== Boolean(row.is_new);
+  if (!changed) {
+    return {
+      path: row.path,
+      maildir: row.maildir,
+      flags: row.maildir_flags,
+      isNew: Boolean(row.is_new),
+      changed: false,
+    };
+  }
+  if (options.dryRun) {
+    return {
+      path: emailRef(row.id),
+      maildir: targetFolder,
+      flags: updatedFlags.flags,
+      isNew: updatedFlags.isNew,
+      changed: true,
+    };
+  }
+  const now = Date.now();
   db.query(
-    `UPDATE email_messages SET path = ?, maildir = ?, filename = ?, maildir_flags = ?, is_new = ?,
-       size = ?, mtime_ms = ?, ctime_ms = ?, updated_at = ? WHERE id = ?`,
-  ).run(
-    target.newPath,
-    target.newMaildir,
-    target.filename,
-    target.flags,
-    target.isNew ? 1 : 0,
-    stat.size,
-    Math.round(stat.mtimeMs),
-    Math.round(stat.ctimeMs),
-    Date.now(),
-    row.id,
-  );
-
+    `UPDATE email_messages
+     SET maildir = ?, maildir_flags = ?, is_new = ?, ctime_ms = ?, updated_at = ?
+     WHERE id = ?`,
+  ).run(targetFolder, updatedFlags.flags, updatedFlags.isNew ? 1 : 0, now, now, row.id);
   if (options.updateDups && row.message_id) {
     const dups = db
-      .query<EmailRow, [string, number]>(
-        "SELECT * FROM email_messages WHERE message_id = ? AND id != ?",
+      .query<{ id: number; maildir_flags: string; is_new: number }, [string, number]>(
+        "SELECT id, maildir_flags, is_new FROM email_messages WHERE message_id = ? AND id != ?",
       )
       .all(row.message_id, row.id);
     for (const dup of dups) {
-      if (!existsSync(dup.path)) continue;
       const dupDFT = dup.maildir_flags.replace(/[PRS]/g, "");
-      const newPRS = target.flags.replace(/[DFT]/g, "");
+      const newPRS = updatedFlags.flags.replace(/[DFT]/g, "");
       const dupFlags = sortFlags(`${dupDFT}${newPRS}`);
-      const dupIsNew = target.isNew ? Boolean(dup.is_new) : false;
-      const dupTarget = moveOneRow(
-        root,
-        dup,
-        path.dirname(path.dirname(dup.path)),
-        {},
-        { flags: dupFlags, isNew: dupIsNew },
-      );
-      if (dupTarget.newPath !== dup.path) {
-        if (existsSync(dupTarget.newPath)) continue;
-        renameSync(dup.path, dupTarget.newPath);
-        db.query(
-          "UPDATE email_messages SET path = ?, filename = ?, maildir_flags = ?, is_new = ?, updated_at = ? WHERE id = ?",
-        ).run(
-          dupTarget.newPath,
-          dupTarget.filename,
-          dupFlags,
-          dupTarget.isNew ? 1 : 0,
-          Date.now(),
-          dup.id,
-        );
-      } else {
-        db.query(
-          "UPDATE email_messages SET maildir_flags = ?, is_new = ?, updated_at = ? WHERE id = ?",
-        ).run(dupFlags, dupTarget.isNew ? 1 : 0, Date.now(), dup.id);
-      }
+      const dupIsNew = updatedFlags.isNew ? Boolean(dup.is_new) : false;
+      db.query(
+        `UPDATE email_messages
+         SET maildir_flags = ?, is_new = ?, ctime_ms = ?, updated_at = ?
+         WHERE id = ?`,
+      ).run(dupFlags, dupIsNew ? 1 : 0, now, now, dup.id);
     }
   }
-  return { path: target.newPath, changed: true };
-}
-
-function resolveTargetFolder(root: string, dest: string): string {
-  if (path.isAbsolute(dest)) {
-    const resolved = path.resolve(dest);
-    if (resolved === root || resolved.startsWith(`${root}${path.sep}`)) return resolved;
-  }
-  if (dest.startsWith("/")) return path.join(root, dest.replace(/^\/+/, ""));
-  return path.join(root, dest);
+  return {
+    path: emailRef(row.id),
+    maildir: targetFolder,
+    flags: updatedFlags.flags,
+    isNew: updatedFlags.isNew,
+    changed: true,
+  };
 }
 
 export function emailInfo(db: Database, topic = "mu"): string {
@@ -444,8 +392,8 @@ export function emailInfo(db: Database, topic = "mu"): string {
       return [
         "phi email (mu-compatible store)",
         "version: 0.1.0",
-        "database: SQLite + FTS5 (trigram)",
-        "features: maildir indexing, query language, labels, contacts cache, extract, verify",
+        "storage: SQLite raw message blobs + FTS5 (trigram)",
+        "features: query language, labels, contacts cache, extract, verify, IMAP sync",
       ].join("\n");
     case "store": {
       if (!settings) return "email store not initialized";
@@ -459,11 +407,10 @@ export function emailInfo(db: Database, topic = "mu"): string {
              (SELECT COUNT(*) FROM email_parts) AS parts,
              (SELECT COUNT(*) FROM email_contacts) AS contacts,
              (SELECT COUNT(*) FROM email_labels) AS labels,
-             (SELECT COUNT(*) FROM email_folders) AS folders`,
+             (SELECT COUNT(DISTINCT maildir) FROM email_messages) AS folders`,
         )
         .get();
       return [
-        `maildir: ${settings.maildir}`,
         `personal-addresses: ${settings.personalAddresses.join(", ")}`,
         `ignored-addresses: ${settings.ignoredAddresses.join(", ")}`,
         `max-message-size: ${settings.maxMessageSize}`,
@@ -489,7 +436,8 @@ export function emailInfo(db: Database, topic = "mu"): string {
       for (const flag of FLAGS) lines.push(`${flag.name}\t${flag.short}\t${flag.description}`);
       return lines.join("\n");
     }
-    case "maildirs": {
+    case "maildirs":
+    case "folders": {
       if (!settings) return "email store not initialized";
       const rows = db
         .query<{ maildir: string; count: number }, []>(

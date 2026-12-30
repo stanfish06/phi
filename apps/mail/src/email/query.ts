@@ -8,7 +8,7 @@ import {
   resolveField,
   type FieldDefinition,
 } from "./fields";
-import { getEmailRowById, rowToDocument, type EmailDocument, type EmailRow } from "./store";
+import { getEmailRowById, rowToDocument, type EmailDocument } from "./store";
 
 export class EmailQueryError extends Error {}
 
@@ -666,7 +666,7 @@ export function findEmailMessages(
 
   const items: EmailDocument[] = [];
   for (const id of ids) {
-    const row = db.query<EmailRow, [number]>("SELECT * FROM email_messages WHERE id = ?").get(id);
+    const row = getEmailRowById(db, id);
     if (row) items.push(rowToDocument(db, row));
   }
   return { items, parsedQuery: queryNodeToString(ast), sql };

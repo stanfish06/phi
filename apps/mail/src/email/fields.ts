@@ -92,7 +92,7 @@ export const FIELDS: FieldDefinition[] = [
     name: "maildir",
     aliases: [],
     short: "m",
-    description: "Maildir path for message",
+    description: "Logical mail folder path",
     kind: "text",
     value: true,
   },
@@ -124,7 +124,7 @@ export const FIELDS: FieldDefinition[] = [
     name: "path",
     aliases: [],
     short: "l",
-    description: "Filesystem path to message",
+    description: "Message reference (db://email/<id>)",
     kind: "text",
     value: true,
   },
@@ -268,4 +268,9 @@ export function formatFlags(flags: {
   if (flags.isPersonal) out.push("q");
   if (flags.isCalendar) out.push("c");
   return out.join("");
+}
+
+export function sortFlags(flags: string): string {
+  const unique = new Set(flags.split("").filter((char) => /[A-Za-z]/.test(char)));
+  return [...unique].sort().join("");
 }
