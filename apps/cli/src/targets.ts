@@ -45,7 +45,7 @@ export function parseServiceTargets(values: string[], config: PhiConfig): Servic
         engines.add(value as ProxyEngineName);
       } else {
         throw new Error(
-          `unknown service: ${raw} (expected all, mail, messages, email, proxy, singbox, clash, xray or dae)`,
+          `unknown service: ${raw} (expected all, mail, messages, email, proxy, singbox, clash, xray, dae or openvpn)`,
         );
       }
     }

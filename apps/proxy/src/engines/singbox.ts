@@ -72,6 +72,17 @@ function renderNode(node: ProxyNodeConfig, context: ProxyEngineContext): Record<
         ...(transport ? { transport } : {}),
       };
     }
+    case "wireguard":
+      return {
+        ...base,
+        type: "wireguard",
+        local_address: node.addresses,
+        private_key: requireSecret(node.privateKey, `${label}.private_key`),
+        peer_public_key: requireSecret(node.peerPublicKey, `${label}.peer_public_key`),
+        ...(node.preSharedKey ? { pre_shared_key: node.preSharedKey } : {}),
+        ...(node.mtu !== undefined ? { mtu: node.mtu } : {}),
+        ...(node.reserved ? { reserved: node.reserved } : {}),
+      };
   }
   void context;
 }

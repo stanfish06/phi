@@ -23,6 +23,7 @@ function renderNode(node: ProxyNodeConfig): string {
     vmess: "vmess",
     vless: "vless",
     trojan: "trojan",
+    wireguard: "wg",
   };
   lines.push(`    type: ${quote(typeMap[node.type])}`);
   lines.push(`    server: ${quote(node.server)}`);
@@ -48,6 +49,20 @@ function renderNode(node: ProxyNodeConfig): string {
       break;
     case "trojan":
       lines.push(`    password: ${quote(requireSecret(node.password, `${label}.password`))}`);
+      break;
+    case "wireguard":
+      if (node.reserved) {
+        throw new Error(`dae adapter does not support wireguard reserved bytes for ${node.name}`);
+      }
+      lines.push(
+        `    private_key: ${quote(requireSecret(node.privateKey, `${label}.private_key`))}`,
+      );
+      lines.push(
+        `    peer_public_key: ${quote(requireSecret(node.peerPublicKey, `${label}.peer_public_key`))}`,
+      );
+      if (node.preSharedKey) lines.push(`    pre_shared_key: ${quote(node.preSharedKey)}`);
+      lines.push(`    local_ip: ${quote(node.addresses[0] ?? "")}`);
+      if (node.mtu !== undefined) lines.push(`    mtu: ${node.mtu}`);
       break;
   }
   if (node.type === "vmess" || node.type === "vless" || node.type === "trojan") {

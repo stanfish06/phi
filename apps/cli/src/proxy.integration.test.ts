@@ -50,7 +50,7 @@ function writeFakeEngine(dir: string): string {
     script,
     `#!${process.execPath}
 const args = process.argv.slice(2);
-const validate = args[0] === "check" || args[0] === "validate" || args[0] === "-t" || args.includes("-test");
+const validate = args[0] === "check" || args[0] === "validate" || args[0] === "-t" || args.includes("-test") || args.includes("--test-crypto");
 if (validate) {
   if (process.env.FAKE_ENGINE_VALIDATE_FAIL) {
     console.error("bad config");
@@ -218,5 +218,42 @@ describe("phi proxy lifecycle", () => {
     expect(failed.stderr).toContain("bad config");
     expect(existsSync(path.join(stateDir, "singbox", "config.json"))).toBe(false);
     expect(existsSync(path.join(stateDir, "singbox", "engine.pid"))).toBe(false);
+  });
+
+  test("starts an openvpn engine from a provider .ovpn profile", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "phi-openvpn-"));
+    tempDirs.push(dir);
+    const home = path.join(dir, "home");
+    mkdirSync(home, { recursive: true });
+    const fake = writeFakeEngine(dir);
+    const profile = "client\ndev tun\nproto udp\nremote vpn.example.com 1194\n";
+    writeFileSync(path.join(dir, "provider.ovpn"), profile);
+    const configPath = path.join(dir, "phi.toml");
+    writeFileSync(
+      configPath,
+      `
+[proxy.engines.openvpn]
+binary = "${fake}"
+config_file = "provider.ovpn"
+`,
+    );
+    const env = {
+      HOME: home,
+      XDG_CONFIG_HOME: path.join(home, ".config"),
+      XDG_DATA_HOME: path.join(home, ".local", "share"),
+      XDG_STATE_HOME: path.join(home, ".local", "state"),
+      NO_COLOR: "1",
+    };
+    const cfg = ["--config", configPath];
+    try {
+      const start = await runCli(["proxy", "start", "openvpn", ...cfg], env);
+      expect(start.code).toBe(0);
+      expect(start.stdout).toMatch(/openvpn\s+running\s+pid=\d+/);
+      const staged = path.join(env.XDG_STATE_HOME, "phi", "openvpn", "config.ovpn");
+      expect(readFileSync(staged, "utf8")).toBe(profile);
+      expect((await runCli(["proxy", "check", "openvpn", ...cfg], env)).code).toBe(0);
+    } finally {
+      await runCli(["proxy", "stop", "openvpn", ...cfg], env);
+    }
   });
 });

@@ -7,7 +7,7 @@ Read `docs/architecture.md` (Modules, Flows, Failure handling, Security and perm
 ## Layout
 
 - src/engine.ts: shared render/validate/stage/spawn/pid/log/probe supervisor used by every adapter.
-- src/engines/singbox/, clash/, xray/, dae/: one adapter each implementing `ProxyEngine` from `packages/shared/src/proxy.ts`, with render + validate/run args + probe.
+- src/engines/singbox/, clash/, xray/, dae/, openvpn/: one adapter each implementing `ProxyEngine` from `packages/shared/src/proxy.ts`, with render + validate/run args + probe.
 - src/render.ts: shared TLS/transport/source helpers.
 - src/registry.ts: engine registry, runtime context paths and start/stop/check/status helpers used by the CLI.
 - src/proxy.test.ts: adapter render/validation tests; CLI lifecycle tests live in apps/cli/src/proxy.integration.test.ts with fake engines.

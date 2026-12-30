@@ -9,6 +9,7 @@ import type {
 import { buildEngineContext } from "./engine";
 import { clashEngine } from "./engines/clash";
 import { daeEngine } from "./engines/dae";
+import { openvpnEngine } from "./engines/openvpn";
 import { singboxEngine } from "./engines/singbox";
 import { xrayEngine } from "./engines/xray";
 
@@ -17,9 +18,10 @@ const ENGINES: Record<ProxyEngineName, ProxyEngine> = {
   clash: clashEngine,
   xray: xrayEngine,
   dae: daeEngine,
+  openvpn: openvpnEngine,
 };
 
-export const PROXY_ENGINE_NAMES: ProxyEngineName[] = ["singbox", "clash", "xray", "dae"];
+export const PROXY_ENGINE_NAMES: ProxyEngineName[] = ["singbox", "clash", "xray", "dae", "openvpn"];
 
 export function getProxyEngine(name: ProxyEngineName): ProxyEngine {
   return ENGINES[name];

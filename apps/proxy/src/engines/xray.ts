@@ -129,6 +129,25 @@ function renderOutbound(node: ProxyNodeConfig): Record<string, unknown> {
         ...(stream ? { streamSettings: stream } : {}),
       };
     }
+    case "wireguard":
+      return {
+        tag: node.name,
+        protocol: "wireguard",
+        settings: {
+          secretKey: requireSecret(node.privateKey, `${label}.private_key`),
+          address: node.addresses,
+          peers: [
+            {
+              publicKey: requireSecret(node.peerPublicKey, `${label}.peer_public_key`),
+              ...(node.preSharedKey ? { preSharedKey: node.preSharedKey } : {}),
+              endpoint: `${node.server}:${node.port}`,
+              allowedIPs: ["0.0.0.0/0", "::/0"],
+              keepAlive: 0,
+            },
+          ],
+          ...(node.mtu !== undefined ? { mtu: node.mtu } : {}),
+        },
+      };
     case "trojan": {
       const stream = streamSettings(node) ?? {
         network: node.network,

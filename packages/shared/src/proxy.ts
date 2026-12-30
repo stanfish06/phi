@@ -1,7 +1,14 @@
 import type { ServiceStatus } from "./status";
 
-export type ProxyEngineName = "singbox" | "clash" | "xray" | "dae";
-export type ProxyNodeType = "socks" | "http" | "shadowsocks" | "vmess" | "vless" | "trojan";
+export type ProxyEngineName = "singbox" | "clash" | "xray" | "dae" | "openvpn";
+export type ProxyNodeType =
+  | "socks"
+  | "http"
+  | "shadowsocks"
+  | "vmess"
+  | "vless"
+  | "trojan"
+  | "wireguard";
 export type ProxyGroupType = "select" | "url-test" | "fallback";
 export type ProxyRuleType = "domain" | "domain_suffix" | "ip_cidr";
 
@@ -31,6 +38,12 @@ export interface ProxyNodeConfig {
   path?: string;
   tls: boolean;
   skipCertVerify: boolean;
+  privateKey?: string;
+  peerPublicKey?: string;
+  preSharedKey?: string;
+  addresses: string[];
+  mtu?: number;
+  reserved?: number[];
 }
 
 export interface ProxyGroupConfig {
@@ -55,6 +68,7 @@ export interface ProxyEngineConfig {
   apiPort?: number;
   apiSecret?: string;
   apiSecretConfigured: boolean;
+  configFile?: string;
 }
 
 export interface ProxyConfig {

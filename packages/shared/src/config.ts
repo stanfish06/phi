@@ -83,7 +83,7 @@ const BackupSchema = Schema.Struct({
 });
 
 const ProxyNodeSchema = Schema.Struct({
-  type: Schema.Literals(["socks", "http", "shadowsocks", "vmess", "vless", "trojan"]),
+  type: Schema.Literals(["socks", "http", "shadowsocks", "vmess", "vless", "trojan", "wireguard"]),
   server: Schema.String,
   port: Schema.Number,
   username: Schema.optional(Schema.String),
@@ -100,6 +100,15 @@ const ProxyNodeSchema = Schema.Struct({
   path: Schema.optional(Schema.String),
   tls: Schema.optional(Schema.Boolean),
   skip_cert_verify: Schema.optional(Schema.Boolean),
+  private_key_env: Schema.optional(Schema.String),
+  private_key_file: Schema.optional(Schema.String),
+  peer_public_key_env: Schema.optional(Schema.String),
+  peer_public_key_file: Schema.optional(Schema.String),
+  pre_shared_key_env: Schema.optional(Schema.String),
+  pre_shared_key_file: Schema.optional(Schema.String),
+  addresses: Schema.optional(Schema.Array(Schema.String)),
+  mtu: Schema.optional(Schema.Number),
+  reserved: Schema.optional(Schema.Array(Schema.Number)),
 });
 
 const ProxyInboundSchema = Schema.Struct({
@@ -131,6 +140,7 @@ const ProxyEngineSchema = Schema.Struct({
   api_port: Schema.optional(Schema.Number),
   api_secret_env: Schema.optional(Schema.String),
   api_secret_file: Schema.optional(Schema.String),
+  config_file: Schema.optional(Schema.String),
 });
 
 const ProxySchema = Schema.Struct({
@@ -614,6 +624,41 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
     }
     const requiresPassword = type === "shadowsocks" || type === "trojan";
     const requiresUuid = type === "vmess" || type === "vless";
+    const wireguardOnlyField =
+      node.username ||
+      node.password_env ||
+      node.password_file ||
+      node.method ||
+      node.uuid_env ||
+      node.uuid_file ||
+      node.alter_id !== undefined ||
+      node.security ||
+      node.flow ||
+      node.sni ||
+      node.network ||
+      node.path ||
+      node.tls !== undefined ||
+      node.skip_cert_verify !== undefined;
+    if (type === "wireguard" && wireguardOnlyField) {
+      throw new Error(
+        `proxy.nodes.${name}: wireguard only supports server/port, keys, addresses, mtu and reserved`,
+      );
+    }
+    if (type !== "wireguard") {
+      const wireguardOnlyConfig =
+        node.private_key_env ||
+        node.private_key_file ||
+        node.peer_public_key_env ||
+        node.peer_public_key_file ||
+        node.pre_shared_key_env ||
+        node.pre_shared_key_file ||
+        node.addresses !== undefined ||
+        node.mtu !== undefined ||
+        node.reserved !== undefined;
+      if (wireguardOnlyConfig) {
+        throw new Error(`proxy.nodes.${name}: wireguard fields are only valid for type wireguard`);
+      }
+    }
     if (node.uuid_env || node.uuid_file) {
       if (!requiresUuid) {
         throw new Error(`proxy.nodes.${name}.uuid is only valid for vmess/vless`);
@@ -659,6 +704,41 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
       node.uuid_file,
       requiresUuid,
     );
+    const privateKey = resolveProxySecret(
+      `proxy.nodes.${name}.private_key`,
+      node.private_key_env,
+      node.private_key_file,
+      type === "wireguard",
+    );
+    const peerPublicKey = resolveProxySecret(
+      `proxy.nodes.${name}.peer_public_key`,
+      node.peer_public_key_env,
+      node.peer_public_key_file,
+      type === "wireguard",
+    );
+    const preSharedKey = resolveProxySecret(
+      `proxy.nodes.${name}.pre_shared_key`,
+      node.pre_shared_key_env,
+      node.pre_shared_key_file,
+      false,
+    );
+    const addresses = (node.addresses ?? []).map((value) => value.trim()).filter(Boolean);
+    if (type === "wireguard" && addresses.length === 0) {
+      throw new Error(`proxy.nodes.${name}.addresses must contain at least one CIDR for wireguard`);
+    }
+    if (
+      node.mtu !== undefined &&
+      (!Number.isInteger(node.mtu) || node.mtu < 576 || node.mtu > 65535)
+    ) {
+      throw new Error(`proxy.nodes.${name}.mtu must be an integer between 576 and 65535`);
+    }
+    if (
+      node.reserved !== undefined &&
+      (node.reserved.length !== 3 ||
+        node.reserved.some((value) => !Number.isInteger(value) || value < 0 || value > 255))
+    ) {
+      throw new Error(`proxy.nodes.${name}.reserved must contain three bytes (0..255)`);
+    }
     proxyNodes.push({
       name,
       type,
@@ -676,6 +756,12 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
       path: node.path?.trim() || undefined,
       tls: node.tls ?? false,
       skipCertVerify: node.skip_cert_verify ?? false,
+      privateKey,
+      peerPublicKey,
+      preSharedKey,
+      addresses,
+      mtu: node.mtu,
+      reserved: node.reserved ? [...node.reserved] : undefined,
     });
   }
   const proxyGroups: ProxyGroupConfig[] = [];
@@ -763,6 +849,7 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
     clash: "mihomo",
     xray: "xray",
     dae: "dae",
+    openvpn: "openvpn",
   };
   for (const [name, engine] of Object.entries(parsed.proxy?.engines ?? {})) {
     if (!Object.hasOwn(defaultBinaries, name)) {
@@ -776,9 +863,23 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
       if (!Number.isInteger(engine.api_port) || engine.api_port < 1 || engine.api_port > 65535) {
         throw new Error(`proxy.engines.${name}.api_port must be an integer between 1 and 65535`);
       }
-      if (engineName === "xray" || engineName === "dae") {
+      if (engineName === "xray" || engineName === "dae" || engineName === "openvpn") {
         throw new Error(`proxy.engines.${name}.api_port is not supported for ${engineName}`);
       }
+    }
+    let proxyEngineConfigFile: string | undefined;
+    if (engineName === "openvpn") {
+      const rawConfigFile = engine.config_file?.trim();
+      if (!rawConfigFile) {
+        throw new Error(`proxy.engines.${name}.config_file is required for openvpn`);
+      }
+      const configFile = path.resolve(baseDir, expandHome(rawConfigFile));
+      if (!existsSync(configFile) || !statSync(configFile).isFile()) {
+        throw new Error(`proxy.engines.${name}.config_file not found: ${configFile}`);
+      }
+      proxyEngineConfigFile = configFile;
+    } else if (engine.config_file !== undefined) {
+      throw new Error(`proxy.engines.${name}.config_file is only valid for openvpn`);
     }
     if (engine.api_secret_env && engine.api_secret_file) {
       throw new Error(`proxy.engines.${name}: set only one of api_secret_env and api_secret_file`);
@@ -802,6 +903,7 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
       apiPort: engine.api_port,
       apiSecret,
       apiSecretConfigured,
+      ...(proxyEngineConfigFile ? { configFile: proxyEngineConfigFile } : {}),
     });
   }
 

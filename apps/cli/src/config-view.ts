@@ -45,6 +45,7 @@ export interface ConfigView {
       binary: string;
       apiPort: number | null;
       apiSecret: string | null;
+      configFile: string | null;
     }>;
   };
   backup: {
@@ -139,6 +140,7 @@ export function configToView(config: PhiConfig): ConfigView {
         binary: engine.binary,
         apiPort: engine.apiPort ?? null,
         apiSecret: engine.apiSecretConfigured ? "[redacted]" : null,
+        configFile: engine.configFile ?? null,
       })),
     },
     backup: {
@@ -269,6 +271,9 @@ export function formatConfig(config: PhiConfig, color = false): string {
         ["binary", engine.binary],
         ["api_port", engine.apiPort],
         ["api_secret", engine.apiSecret],
+        ...(engine.configFile
+          ? ([["config_file", engine.configFile]] as Array<[string, unknown]>)
+          : []),
       ]);
     }
   }

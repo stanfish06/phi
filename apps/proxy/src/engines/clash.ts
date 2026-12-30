@@ -101,6 +101,24 @@ function renderNode(node: ProxyNodeConfig): Record<string, unknown> {
       }
       return result;
     }
+    case "wireguard": {
+      const ipv4 = node.addresses.find((item) => !item.includes(":"))?.replace(/\/\d+$/, "");
+      const ipv6 = node.addresses.find((item) => item.includes(":"))?.replace(/\/\d+$/, "");
+      if (!ipv4 && !ipv6) {
+        throw new Error(`proxy.nodes.${node.name}.addresses needs an IPv4 or IPv6 address`);
+      }
+      return {
+        ...base,
+        type: "wireguard",
+        "private-key": requireSecret(node.privateKey, `${label}.private_key`),
+        "public-key": requireSecret(node.peerPublicKey, `${label}.peer_public_key`),
+        ...(node.preSharedKey ? { "pre-shared-key": node.preSharedKey } : {}),
+        ...(ipv4 ? { ip: ipv4 } : {}),
+        ...(ipv6 ? { ipv6 } : {}),
+        ...(node.mtu !== undefined ? { mtu: node.mtu } : {}),
+        ...(node.reserved ? { reserved: node.reserved } : {}),
+      };
+    }
   }
 }
 

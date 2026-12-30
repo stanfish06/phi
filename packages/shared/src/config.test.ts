@@ -511,6 +511,74 @@ api_port = 9090
     );
   });
 
+  test("parses wireguard nodes and openvpn profile engine", () => {
+    const dir = tempDir();
+    const profile = path.join(dir, "provider.ovpn");
+    writeFileSync(profile, "client\ndev tun\nremote vpn.example.com 1194\n");
+    writeFileSync(path.join(dir, ".env"), "WG_PRIVATE=priv\nWG_PEER=peer\nWG_PSK=psk\n");
+    const configPath = path.join(dir, "phi.toml");
+    writeFileSync(
+      configPath,
+      `
+[proxy.nodes.wg]
+type = "wireguard"
+server = "wg.example.com"
+port = 51820
+private_key_env = "WG_PRIVATE"
+peer_public_key_env = "WG_PEER"
+pre_shared_key_env = "WG_PSK"
+addresses = ["10.0.0.2/32", "fd00::2/128"]
+mtu = 1420
+reserved = [1, 2, 3]
+
+[proxy.engines.openvpn]
+config_file = "provider.ovpn"
+`,
+    );
+    const config = loadConfig({ configPath, resolveSecrets: "proxy", env: { HOME: dir } });
+    expect(config.proxy.nodes[0]).toMatchObject({
+      name: "wg",
+      type: "wireguard",
+      privateKey: "priv",
+      peerPublicKey: "peer",
+      preSharedKey: "psk",
+      addresses: ["10.0.0.2/32", "fd00::2/128"],
+      mtu: 1420,
+      reserved: [1, 2, 3],
+    });
+    expect(config.proxy.engines).toEqual([
+      {
+        name: "openvpn",
+        enabled: true,
+        binary: "openvpn",
+        apiPort: undefined,
+        apiSecret: undefined,
+        apiSecretConfigured: false,
+        configFile: profile,
+      },
+    ]);
+
+    writeFileSync(
+      configPath,
+      `
+[proxy.nodes.wg]
+type = "wireguard"
+server = "wg.example.com"
+port = 51820
+private_key_env = "WG_PRIVATE"
+peer_public_key_env = "WG_PEER"
+`,
+    );
+    expect(() => loadConfig({ configPath, env: { HOME: dir } })).toThrow("addresses");
+    writeFileSync(
+      configPath,
+      `
+[proxy.engines.openvpn]
+`,
+    );
+    expect(() => loadConfig({ configPath, env: { HOME: dir } })).toThrow("config_file is required");
+  });
+
   test("parses listen addresses", () => {
     expect(parseListenAddress("127.0.0.1:8787")).toEqual({ host: "127.0.0.1", port: 8787 });
     expect(parseListenAddress("[::1]:8080")).toEqual({ host: "::1", port: 8080 });

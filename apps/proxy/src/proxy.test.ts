@@ -22,6 +22,7 @@ function node(
     network: "tcp",
     tls: false,
     skipCertVerify: false,
+    addresses: [],
     ...overrides,
   };
 }
@@ -144,6 +145,74 @@ describe("proxy adapters", () => {
     expect(() => singboxEngine.renderConfig(context("singbox", fallbackModel))).toThrow("fallback");
   });
 
+  test("renders wireguard nodes across adapters", () => {
+    const wgModel = buildModel();
+    wgModel.nodes = [
+      node({
+        name: "wg",
+        type: "wireguard",
+        server: "wg.example.com",
+        port: 51820,
+        privateKey: "priv",
+        peerPublicKey: "peer",
+        preSharedKey: "psk",
+        addresses: ["10.0.0.2/32", "fd00::2/128"],
+        mtu: 1420,
+        reserved: [1, 2, 3],
+      }),
+    ];
+    wgModel.groups = [
+      { name: "proxy", type: "select", proxies: ["wg"], url: group.url, interval: 300 },
+    ];
+    const singbox = JSON.parse(singboxEngine.renderConfig(context("singbox", wgModel))) as {
+      outbounds: Array<Record<string, unknown>>;
+    };
+    expect(singbox.outbounds.find((item) => item.tag === "wg")).toMatchObject({
+      type: "wireguard",
+      local_address: ["10.0.0.2/32", "fd00::2/128"],
+      private_key: "priv",
+      peer_public_key: "peer",
+      pre_shared_key: "psk",
+      mtu: 1420,
+      reserved: [1, 2, 3],
+    });
+    const clash = clashEngine.renderConfig(context("clash", wgModel));
+    expect(clash).toContain('type: "wireguard"');
+    expect(clash).toContain('private-key: "priv"');
+    expect(clash).toContain('public-key: "peer"');
+    expect(clash).toContain('ip: "10.0.0.2"');
+    expect(clash).toContain('ipv6: "fd00::2"');
+    const xrayModel = { ...wgModel, groups: [], final: "wg" };
+    const xray = JSON.parse(xrayEngine.renderConfig(context("xray", xrayModel))) as {
+      outbounds: Array<Record<string, unknown>>;
+    };
+    expect(xray.outbounds.find((item) => item.tag === "wg")).toMatchObject({
+      protocol: "wireguard",
+      settings: {
+        secretKey: "priv",
+        address: ["10.0.0.2/32", "fd00::2/128"],
+        peers: [
+          {
+            publicKey: "peer",
+            preSharedKey: "psk",
+            endpoint: "wg.example.com:51820",
+          },
+        ],
+      },
+    });
+    expect(() =>
+      daeEngine.renderConfig(context("dae", { ...wgModel, inbound: undefined })),
+    ).toThrow("reserved");
+    const daeModel = {
+      ...wgModel,
+      inbound: undefined,
+      nodes: [{ ...(wgModel.nodes[0] as ProxyNodeConfig), reserved: undefined }],
+    };
+    const dae = daeEngine.renderConfig(context("dae", daeModel));
+    expect(dae).toContain("type: 'wg'");
+    expect(dae).toContain("private_key: 'priv'");
+    expect(dae).toContain("peer_public_key: 'peer'");
+  });
   test("supports system-wide TUN and per-site group routing (YouTube via proxy, rest direct)", () => {
     const model = buildModel({
       inbound: { listen: "127.0.0.1", allowLan: false, tun: true },

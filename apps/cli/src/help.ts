@@ -81,7 +81,7 @@ const HELP: Record<string, CommandHelp> = {
   up: {
     usage: "[all|mail|messages|email|proxy|ENGINE]... [--config PATH]",
     description:
-      "Start selected targets. No argument or all starts messages (HTTP/webhooks), email (IMAP sync) and all enabled proxy engines; mail starts messages+email; proxy or an engine name (singbox/clash/xray/dae) starts only proxy engines. Adding a mail component to a running daemon restarts it with the union; proxy engines validate config before spawning and stop at the first failed engine.",
+      "Start selected targets. No argument or all starts messages (HTTP/webhooks), email (IMAP sync) and all enabled proxy engines; mail starts messages+email; proxy or an engine name (singbox/clash/xray/dae/openvpn) starts only proxy engines. Adding a mail component to a running daemon restarts it with the union; proxy engines validate config before spawning and stop at the first failed engine.",
     flags: [["--config PATH", "Select the config file"]],
     examples: ["up", "up all", "up messages", "up email", "up proxy", "up singbox"],
   },
@@ -279,7 +279,7 @@ const HELP: Record<string, CommandHelp> = {
   proxy: {
     usage: "<start|stop|check> [ENGINE...]",
     description:
-      "Proxy engine lifecycle for enabled [proxy.engines.<name>] entries (singbox, clash, xray, dae). start renders config, validates with the engine binary, stages config under the state directory and spawns detached; check combines pid liveness with the API probe when api_port is set.",
+      "Proxy engine lifecycle for enabled [proxy.engines.<name>] entries (singbox, clash, xray, dae, openvpn). start renders config, validates with the engine binary, stages config under the state directory and spawns detached; check combines pid liveness with the API probe when api_port is set.",
     flags: [],
     examples: ["proxy start", "proxy start singbox", "proxy check clash", "proxy stop"],
   },
