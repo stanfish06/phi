@@ -20,6 +20,7 @@ export interface ConfigView {
       socksPort: number | null;
       httpPort: number | null;
       allowLan: boolean;
+      tun: boolean;
     } | null;
     nodes: Array<{
       name: string;
@@ -108,6 +109,7 @@ export function configToView(config: PhiConfig): ConfigView {
             socksPort: config.proxy.inbound.socksPort ?? null,
             httpPort: config.proxy.inbound.httpPort ?? null,
             allowLan: config.proxy.inbound.allowLan,
+            tun: config.proxy.inbound.tun,
           }
         : null,
       nodes: config.proxy.nodes.map((node) => ({
@@ -222,6 +224,7 @@ export function formatConfig(config: PhiConfig, color = false): string {
       ["socks_port", view.proxy.inbound.socksPort],
       ["http_port", view.proxy.inbound.httpPort],
       ["allow_lan", view.proxy.inbound.allowLan],
+      ["tun", view.proxy.inbound.tun],
     ]);
   }
   if (view.proxy.nodes.length === 0) {

@@ -412,6 +412,7 @@ enabled = false
       socksPort: undefined,
       httpPort: undefined,
       allowLan: false,
+      tun: false,
     });
     expect(noSecrets.proxy.nodes.map((n) => n.name)).toEqual(["ss", "vmess"]);
     expect(noSecrets.proxy.nodes[0]?.password).toBeUndefined();

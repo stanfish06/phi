@@ -108,6 +108,7 @@ const ProxyInboundSchema = Schema.Struct({
   socks_port: Schema.optional(Schema.Number),
   http_port: Schema.optional(Schema.Number),
   allow_lan: Schema.optional(Schema.Boolean),
+  tun: Schema.optional(Schema.Boolean),
 });
 
 const ProxyGroupSchema = Schema.Struct({
@@ -571,6 +572,7 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
         socksPort: parsed.proxy.inbound.socks_port,
         httpPort: parsed.proxy.inbound.http_port,
         allowLan: parsed.proxy.inbound.allow_lan ?? false,
+        tun: parsed.proxy.inbound.tun ?? false,
       }
     : undefined;
   if (proxyInbound) {

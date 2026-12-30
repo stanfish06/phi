@@ -92,10 +92,23 @@ export const singboxEngine = createEngine({
     const addInbound = (type: string, tag: string, port: number) => {
       inbounds.push({ type, tag, listen, listen_port: port });
     };
+    if (inbound?.tun) {
+      inbounds.push({
+        type: "tun",
+        tag: "tun-in",
+        interface_name: "phi0",
+        address: ["172.19.0.1/30"],
+        auto_route: true,
+        strict_route: true,
+        stack: "system",
+      });
+    }
     if (inbound?.mixedPort !== undefined) addInbound("mixed", "mixed-in", inbound.mixedPort);
     if (inbound?.socksPort !== undefined) addInbound("socks", "socks-in", inbound.socksPort);
     if (inbound?.httpPort !== undefined) addInbound("http", "http-in", inbound.httpPort);
-    if (inbounds.length === 0) addInbound("mixed", "mixed-in", 2080);
+    if (inbounds.length === 0) {
+      addInbound("mixed", "mixed-in", 2080);
+    }
 
     const outbounds: Array<Record<string, unknown>> = [];
     for (const group of context.model.groups) {
@@ -141,6 +154,7 @@ export const singboxEngine = createEngine({
       route: {
         rules,
         final: outboundTag(context.model.final),
+        ...(inbound?.tun ? { auto_detect_interface: true } : {}),
       },
     };
     if (context.engine.apiPort !== undefined) {

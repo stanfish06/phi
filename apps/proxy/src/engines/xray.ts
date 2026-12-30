@@ -167,6 +167,11 @@ export const xrayEngine = createEngine({
       );
     }
     const inbound = model.inbound;
+    if (inbound?.tun) {
+      throw new Error(
+        "xray adapter does not support tun; use sing-box, clash or dae for system-wide routing",
+      );
+    }
     if (inbound?.mixedPort !== undefined) {
       throw new Error("xray adapter does not support mixed_port; set socks_port and/or http_port");
     }

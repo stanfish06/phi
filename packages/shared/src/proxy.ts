@@ -11,6 +11,7 @@ export interface ProxyInboundConfig {
   socksPort?: number;
   httpPort?: number;
   allowLan: boolean;
+  tun: boolean;
 }
 
 export interface ProxyNodeConfig {

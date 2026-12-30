@@ -94,7 +94,7 @@ function context(
 describe("proxy adapters", () => {
   test("singbox renders inbounds, groups, nodes, rules and clash api", () => {
     const model = buildModel({
-      inbound: { listen: "127.0.0.1", mixedPort: 2080, allowLan: false },
+      inbound: { listen: "127.0.0.1", mixedPort: 2080, allowLan: false, tun: false },
       groups: [
         group,
         {
@@ -144,9 +144,50 @@ describe("proxy adapters", () => {
     expect(() => singboxEngine.renderConfig(context("singbox", fallbackModel))).toThrow("fallback");
   });
 
+  test("supports system-wide TUN and per-site group routing (YouTube via proxy, rest direct)", () => {
+    const model = buildModel({
+      inbound: { listen: "127.0.0.1", allowLan: false, tun: true },
+    });
+    model.final = "direct";
+    model.rules = [
+      {
+        type: "domain_suffix",
+        values: ["youtube.com", "googlevideo.com", "ytimg.com"],
+        outbound: "proxy",
+      },
+    ];
+    const singbox = JSON.parse(singboxEngine.renderConfig(context("singbox", model))) as {
+      inbounds: Array<Record<string, unknown>>;
+      route: { rules: unknown[]; final: string; auto_detect_interface?: boolean };
+    };
+    expect(singbox.inbounds).toHaveLength(1);
+    expect(singbox.inbounds[0]).toMatchObject({
+      type: "tun",
+      auto_route: true,
+      strict_route: true,
+    });
+    expect(singbox.route.final).toBe("direct");
+    expect(singbox.route.auto_detect_interface).toBe(true);
+    expect(singbox.route.rules).toEqual([
+      { domain_suffix: ["youtube.com", "googlevideo.com", "ytimg.com"], outbound: "proxy" },
+    ]);
+
+    const clash = clashEngine.renderConfig(context("clash", model));
+    expect(clash).toContain("tun:");
+    expect(clash).toContain("  enable: true");
+    expect(clash).not.toContain("mixed-port:");
+    expect(clash).toContain('"DOMAIN-SUFFIX,youtube.com,proxy"');
+    expect(clash).toContain('"MATCH,DIRECT"');
+
+    expect(() =>
+      xrayEngine.renderConfig(
+        context("xray", { ...model, groups: [], rules: [], final: "direct" }),
+      ),
+    ).toThrow("tun");
+  });
   test("clash renders yaml proxies, groups, rules and controller", () => {
     const model = buildModel({
-      inbound: { listen: "127.0.0.1", socksPort: 1080, allowLan: false },
+      inbound: { listen: "127.0.0.1", socksPort: 1080, allowLan: false, tun: false },
     });
     const output = clashEngine.renderConfig(context("clash", model, { apiPort: 9093 }));
     expect(output).toContain("socks-port: 1080");
@@ -164,12 +205,18 @@ describe("proxy adapters", () => {
     expect(() => xrayEngine.renderConfig(context("xray", grouped))).toThrow("groups");
     const mixed = buildModel({
       groups: [],
-      inbound: { listen: "127.0.0.1", mixedPort: 2080, allowLan: false },
+      inbound: { listen: "127.0.0.1", mixedPort: 2080, allowLan: false, tun: false },
     });
     expect(() => xrayEngine.renderConfig(context("xray", mixed))).toThrow("mixed_port");
     const model = buildModel({
       groups: [],
-      inbound: { listen: "127.0.0.1", socksPort: 1080, httpPort: 8080, allowLan: false },
+      inbound: {
+        listen: "127.0.0.1",
+        socksPort: 1080,
+        httpPort: 8080,
+        allowLan: false,
+        tun: false,
+      },
     });
     model.final = "vmess";
     const json = JSON.parse(xrayEngine.renderConfig(context("xray", model))) as {
@@ -194,7 +241,7 @@ describe("proxy adapters", () => {
 
   test("dae renders nodes/groups/routing and rejects local inbounds", () => {
     const withInbound = buildModel({
-      inbound: { listen: "127.0.0.1", mixedPort: 2080, allowLan: false },
+      inbound: { listen: "127.0.0.1", mixedPort: 2080, allowLan: false, tun: false },
     });
     expect(() => daeEngine.renderConfig(context("dae", withInbound))).toThrow("inbound");
     const model = buildModel();

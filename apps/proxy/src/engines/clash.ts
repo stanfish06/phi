@@ -114,7 +114,7 @@ export const clashEngine = createEngine({
     const listen = effectiveListen(context);
     const lines: string[] = [];
     if (inbound?.mixedPort !== undefined) lines.push(`mixed-port: ${inbound.mixedPort}`);
-    else if (inbound?.socksPort === undefined && inbound?.httpPort === undefined) {
+    else if (!inbound?.tun && inbound?.socksPort === undefined && inbound?.httpPort === undefined) {
       lines.push("mixed-port: 2080");
     }
     if (inbound?.httpPort !== undefined) lines.push(`port: ${inbound.httpPort}`);
@@ -123,6 +123,13 @@ export const clashEngine = createEngine({
     lines.push(`bind-address: ${scalar(listen)}`);
     lines.push("mode: rule");
     lines.push("log-level: info");
+    if (inbound?.tun) {
+      lines.push("tun:");
+      lines.push("  enable: true");
+      lines.push("  stack: system");
+      lines.push("  auto-route: true");
+      lines.push("  auto-detect-interface: true");
+    }
     if (context.engine.apiPort !== undefined) {
       lines.push(`external-controller: ${scalar(`127.0.0.1:${context.engine.apiPort}`)}`);
       if (context.engine.apiSecret) lines.push(`secret: ${scalar(context.engine.apiSecret)}`);
