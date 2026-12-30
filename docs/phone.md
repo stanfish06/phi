@@ -82,6 +82,35 @@ Local prepaid SIM/eSIM payment is handled in country: carrier app/store, local d
 | Banks, payments, government | Mostly not accepted | VoIP ranges usually rejected | Local mobile SIM/eSIM or postpaid number |
 | China A2P replies | N/A | N/A | Alibaba Cloud `SmsUp`, Tencent Cloud `PullSmsReplyStatus`, Volcengine uplink callback |
 
+## 2FA with virtual numbers
+
+A virtual number can receive SMS 2FA codes, but acceptance depends on the number type and the service's number checks. One-time activation numbers are for creating an account; accounts that require 2FA on every login need a number that stays active and receives repeated messages.
+
+| Number type | 2FA use | Persistence | Main limitation |
+| --- | --- | --- | --- |
+| CPaaS numbers (Twilio, Telnyx, Plivo, Vonage) | Repeated inbound SMS while the monthly number is rented | Persistent while rented | Services may classify the range as VoIP or reused |
+| Activation marketplaces (5SIM, Grizzly, SMS-Man, SMSPool) | One-off OTP for registration | Usually one SMS per purchase; rentals from 1 hour to 30 days | Numbers are recycled after the order; short-term rental numbers expire |
+| Consumer VoIP (Google Voice, TextNow, JMP.chat, Hushed, Burner) | Repeated SMS while the number stays active | Persistent while account/subscription stays active | Number is VoIP; banks and some signup flows reject VoIP ranges |
+| Business virtual numbers (Sonetel, Zadarma, Localphone) | Repeated SMS where the number type supports inbound SMS | Persistent while number is rented | SMS reception depends on country and number type |
+| Local prepaid SIM/eSIM | Repeated SMS | Persistent while topped up | Requires a SIM/eSIM and local KYC in many countries |
+
+Service acceptance by category:
+
+| Service type | Virtual number | Notes |
+| --- | --- | --- |
+| Telegram, TikTok, Instagram, Discord, X, OpenAI | Usually accepted | Activation stock and prices vary by country; fresh numbers have higher success |
+| Google/Gmail/YouTube | Often accepted with a fresh number | Google checks number reuse, VoIP line type and country/IP mismatch |
+| WhatsApp | Fresh number needed | Numbers already linked to a WhatsApp account cannot be reused |
+| Banks, payments, government | Often rejected for VoIP | Use a local physical SIM/eSIM or postpaid number |
+| WeChat, Alipay, Taobao, mainland services | Usually require +86 physical SIM | HK/TW numbers work for some accounts only |
+
+Mechanics that affect 2FA delivery:
+
+- Services can check line type (mobile, fixed VoIP, non-fixed VoIP), number age, number reuse and country. A number matching the service's country and the account's locale/IP is less likely to be rejected.
+- SMS 2FA requires the number to stay reachable. If a rented or activation number expires, account login and recovery through that number stop working.
+- Services with voice OTP fallback can call numbers that support voice (Twilio, Google Voice, business virtual numbers); activation-only numbers generally cannot receive calls.
+- Keeping one line per number in phi preserves per-number message history: query `messages` joined on `line_id` for codes and timestamps. Stored message bodies include OTP values, so database and log access stay local and file permissions remain `0600`.
+
 ## Activation price examples
 
 5SIM cheapest in-stock operator per activation, USD, from the public guest price endpoint (`https://5sim.net/v1/guest/prices?product=<service>`):
