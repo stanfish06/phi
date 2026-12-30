@@ -4,12 +4,12 @@ Public ways to obtain proxy egress for phi's proxy engines, with list prices and
 
 ## Compatibility with phi
 
-phi's shared proxy model currently supports `socks`, `http`, `shadowsocks`, `vmess`, `vless` and `trojan` nodes, groups (`select`, `url-test`, `fallback`), rules (`domain`, `domain_suffix`, `ip_cidr`), local mixed/socks/http inbounds and TUN inbound on sing-box/clash (dae is system-wide eBPF). For site-specific routing, set `final = "direct"` and add rules targeting a group or node; for system-wide routing use `final = "proxy"` or `[proxy.inbound] tun = true` (TUN needs root or `CAP_NET_ADMIN`; xray rejects TUN).
+phi's shared proxy model supports `socks`, `http`, `shadowsocks`, `vmess`, `vless`, `trojan` and `wireguard` nodes, groups (`select`, `url-test`, `fallback`), rules (`domain`, `domain_suffix`, `ip_cidr`), local mixed/socks/http inbounds and TUN inbound on sing-box/clash (dae is system-wide eBPF). Provider `.ovpn` profiles are supported through `[proxy.engines.openvpn] config_file = "provider.ovpn"` using the external `openvpn` binary system-wide (no groups/rules; `api_port`/TUN-layering unsupported). For site-specific routing, set `final = "direct"` and add rules targeting a group or node; for system-wide routing use `final = "proxy"` or `[proxy.inbound] tun = true` (TUN needs root or `CAP_NET_ADMIN`; xray rejects TUN).
 
 Two provider families fit differently:
 
 - **Proxy subscription panels (airports, V2Board/Xboard-style)**: usually publish Clash/sing-box subscriptions with `ss`/`vmess`/`vless`/`trojan` nodes, which map to phi's node types. phi has no subscription-URL importer yet, so extract nodes/rules from the subscription into `[proxy.nodes.*]`/`[proxy.groups.*]`.
-- **Consumer VPN providers**: mostly distribute WireGuard/OpenVPN profiles and apps. phi's proxy model does not yet have WireGuard/OpenVPN node types; use these with their official client or extend `[proxy.nodes]`/an adapter. They are still useful as system-wide egress if you bridge their client or run the engine externally.
+- **Consumer VPN providers**: distribute WireGuard/OpenVPN profiles and apps. WireGuard profiles map to `[proxy.nodes.<name>] type = "wireguard"` (private/peer keys via `*_env`/`*_file`, `addresses`, optional `mtu`/`reserved`) and work with groups/rules/TUN. OpenVPN `.ovpn` files run through `[proxy.engines.openvpn]` (`binary`, `config_file`) as a system-wide profile; they cannot join groups/rules. Both require root or `CAP_NET_ADMIN` for the TUN device.
 
 ## Proxy subscription / airport providers
 

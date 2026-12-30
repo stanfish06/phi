@@ -74,11 +74,22 @@ token_env = "PHI_GB_TOKEN"
 # mixed_port = 2080
 #
 # [proxy.nodes.example]
-# type = "shadowsocks" # socks, http, shadowsocks, vmess, vless, trojan
+# type = "shadowsocks" # socks, http, shadowsocks, vmess, vless, trojan, wireguard
 # server = "proxy.example.com"
 # port = 8388
 # method = "aes-256-gcm"
 # password_env = "PHI_PROXY_NODE_PASSWORD"
+#
+# [proxy.nodes.wg]
+# type = "wireguard"
+# server = "wg.example.com"
+# port = 51820
+# private_key_env = "PHI_WG_PRIVATE_KEY"
+# peer_public_key_env = "PHI_WG_PEER_PUBLIC_KEY"
+# pre_shared_key_env = "PHI_WG_PRESHARED_KEY" # optional
+# addresses = ["10.0.0.2/32", "fd00::2/128"]
+# mtu = 1420 # optional
+# reserved = [1, 2, 3] # optional WireGuard reserved bytes
 #
 # [proxy.groups.proxy]
 # type = "select" # select, url-test, fallback
@@ -90,6 +101,11 @@ token_env = "PHI_GB_TOKEN"
 # outbound = "proxy"
 #
 # [proxy.engines.singbox]
-# binary = "sing-box" # default sing-box; clash default mihomo, xray, dae
+# binary = "sing-box" # defaults: sing-box, mihomo, xray, dae, openvpn
 # api_port = 9090
 # api_secret_env = "PHI_PROXY_API_SECRET"
+#
+# OpenVPN profile mode (system-wide TUN; no nodes/groups/rules/inbound):
+# [proxy.engines.openvpn]
+# binary = "openvpn"
+# config_file = "provider.ovpn" # provider-exported .ovpn, relative to phi.toml
