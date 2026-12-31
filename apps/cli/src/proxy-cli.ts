@@ -9,15 +9,18 @@ import {
 import { printStatuses } from "./format";
 import { runProxySubscriptionCommand } from "./proxy-subscription-cli";
 import { runProxyTestCommand } from "./proxy-test-cli";
+import { runProxyExportCommand, runProxyLanCommand, runProxyPacCommand } from "./proxy-share-cli";
 
 function parseProxyArgs(argv: string[]): { action: string; engines: string[] } {
   const [action, ...engines] = argv;
   if (!action) {
-    throw new Error("usage: phi proxy <start|stop|check|test|subscription> [ENGINE...]");
+    throw new Error(
+      "usage: phi proxy <start|stop|check|test|pac|lan|export|subscription> [ENGINE...]",
+    );
   }
   if (!["start", "stop", "check"].includes(action)) {
     throw new Error(
-      `unknown proxy command: ${action} (expected start, stop, check, test or subscription)`,
+      `unknown proxy command: ${action} (expected start, stop, check, test, pac, lan, export or subscription)`,
     );
   }
   return { action, engines };
@@ -33,6 +36,9 @@ export async function runProxyCommand(
   if (argv[0] === "test") {
     return await runProxyTestCommand(argv.slice(1), configPath);
   }
+  if (argv[0] === "pac") return runProxyPacCommand(argv.slice(1), configPath);
+  if (argv[0] === "lan") return runProxyLanCommand(argv.slice(1), configPath);
+  if (argv[0] === "export") return runProxyExportCommand(argv.slice(1), configPath);
   try {
     const { action, engines } = parseProxyArgs(argv);
     const config: PhiConfig = loadConfig({ configPath, resolveSecrets: "proxy" });

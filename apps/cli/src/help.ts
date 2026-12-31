@@ -55,6 +55,9 @@ const GROUPS: Array<{ title: string; commands: Row[] }> = [
       ["proxy stop [ENGINE...]", "Stop proxy engines"],
       ["proxy check [ENGINE...]", "Check engine process/API status without changing state"],
       ["proxy test [NODE...]", "Test node latency via engine API or TCP fallback"],
+      ["proxy pac [--host H] [--port P]", "Generate a PAC file for browser/app proxy routing"],
+      ["proxy lan [--json]", "Show LAN addresses, proxy ports and gateway hints"],
+      ["proxy export [ENGINE]", "Render an engine profile to stdout or a 0600 file"],
       ["proxy subscription <cmd>", "Add, list, refresh or remove Clash/URI proxy subscriptions"],
     ],
   },
@@ -345,9 +348,9 @@ const HELP: Record<string, CommandHelp> = {
     examples: ["email verify signed.eml"],
   },
   proxy: {
-    usage: "<start|stop|check|test|subscription> [ENGINE...]",
+    usage: "<start|stop|check|test|pac|lan|export|subscription> [ENGINE...]",
     description:
-      "Proxy engine lifecycle for enabled [proxy.engines.<name>] entries (singbox, clash, xray, dae, openvpn), node latency tests and subscription management. start renders config, validates with the engine binary, stages config under the state directory and spawns detached; check combines pid liveness with the API probe when api_port is set.",
+      "Proxy engine lifecycle for enabled [proxy.engines.<name>] entries (singbox, clash, xray, dae, openvpn), node latency tests, PAC/LAN/profile helpers and subscription management. start renders config, validates with the engine binary, stages config under the state directory and spawns detached; check combines pid liveness with the API probe when api_port is set.",
     flags: [],
     examples: ["proxy start", "proxy check clash", "proxy test", "proxy subscription update"],
   },
@@ -369,6 +372,41 @@ const HELP: Record<string, CommandHelp> = {
       "proxy test hk jp --concurrency 8",
       "proxy test proxy --engine clash",
       "proxy test --tcp --timeout 2000",
+    ],
+  },
+  "proxy pac": {
+    usage: "[--host HOST] [--port PORT] [--output FILE]",
+    description:
+      "Generate an ES5-compatible FindProxyForURL PAC file from phi rules: domain, domain_suffix, domain_keyword, domain_regex and IPv4 ip_cidr, with DIRECT, reject (blackhole) and proxy targets. Uses an HTTP proxy for mixed_port/http_port or SOCKS5 for socks_port; geosite/geoip/ASN/process/rule_set rules and IPv6 CIDR fail instead of being dropped.",
+    flags: [
+      ["--host HOST", "Proxy host written into PAC (default 127.0.0.1)"],
+      ["--port PORT", "Override proxy port (forces PROXY directive)"],
+      ["-o, --output FILE", "Write PAC to a file instead of stdout"],
+    ],
+    examples: [
+      "proxy pac > proxy.pac",
+      "proxy pac --host 192.168.1.10 --port 2080 --output /etc/pac/phi.pac",
+    ],
+  },
+  "proxy lan": {
+    usage: "[--json]",
+    description:
+      "Report allow_lan, listen address, configured local ports, non-loopback interface addresses and client proxy URLs, with setup hints for LAN devices and gateway/TUN routing.",
+    flags: [["--json", "Print machine-readable JSON"]],
+    examples: ["proxy lan", "proxy lan --json"],
+  },
+  "proxy export": {
+    usage: "[ENGINE] [--output FILE] [--quiet]",
+    description:
+      "Render the effective shared proxy model into a chosen enabled engine's native config (defaults to the only enabled engine) without starting it. Writes stdout or a mode 0600 file; node secrets are resolved, so treat the output as sensitive and validate it with the engine before use.",
+    flags: [
+      ["-o, --output FILE", "Write profile to a mode 0600 file"],
+      ["--quiet", "Suppress wrote path summary"],
+    ],
+    examples: [
+      "proxy export clash --output clash.yaml",
+      "proxy export singbox --output singbox.json",
+      "proxy export",
     ],
   },
   "proxy subscription": {

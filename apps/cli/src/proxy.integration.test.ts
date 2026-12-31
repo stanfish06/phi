@@ -441,6 +441,62 @@ rules:
     }
   }, 20000);
 
+  test("generates PAC, reports LAN info and exports engine profiles", async () => {
+    const { env, cfg, dir, stateDir } = setupProxy();
+    try {
+      const pac = await runCli(["proxy", "pac", ...cfg], env);
+      expect(pac.code).toBe(0);
+      expect(pac.stdout).toContain("function FindProxyForURL(url, host)");
+      expect(pac.stdout).toContain("PROXY 127.0.0.1:2080");
+      expect(pac.stdout).toContain("example.com");
+      const pacFile = path.join(dir, "phi.pac");
+      const pacSaved = await runCli(
+        ["proxy", "pac", "--host", "192.168.1.10", "--port", "8888", "--output", pacFile, ...cfg],
+        env,
+      );
+      expect(pacSaved.code).toBe(0);
+      expect(readFileSync(pacFile, "utf8")).toContain("PROXY 192.168.1.10:8888");
+
+      const lan = await runCli(["proxy", "lan", "--json", ...cfg], env);
+      expect(lan.code).toBe(0);
+      const lanInfo = JSON.parse(lan.stdout) as {
+        allowLan: boolean;
+        listen: string;
+        ports: { mixedPort?: number };
+      };
+      expect(lanInfo.allowLan).toBe(false);
+      expect(lanInfo.listen).toBe("127.0.0.1");
+      expect(lanInfo.ports.mixedPort).toBe(2080);
+      const lanPlain = await runCli(["proxy", "lan", ...cfg], env);
+      expect(lanPlain.stdout).toContain("allow_lan: no");
+      expect(lanPlain.stdout).toContain("hint:");
+
+      const exported = await runCli(
+        ["proxy", "export", "singbox", "--output", path.join(dir, "profile.json"), ...cfg],
+        env,
+      );
+      expect(exported.code).toBe(0);
+      const profilePath = path.join(dir, "profile.json");
+      expect(statSync(profilePath).mode & 0o777).toBe(0o600);
+      const profile = JSON.parse(readFileSync(profilePath, "utf8")) as {
+        inbounds: unknown[];
+        outbounds: Array<{ tag?: string }>;
+      };
+      expect(profile.inbounds).toHaveLength(1);
+      expect(profile.outbounds.some((item) => item.tag === "local")).toBe(true);
+
+      const defaultExport = await runCli(["proxy", "export", ...cfg], env);
+      expect(defaultExport.code).toBe(0);
+      expect(defaultExport.stdout).toContain('"inbounds"');
+      const badExport = await runCli(["proxy", "export", "nope", ...cfg], env);
+      expect(badExport.code).toBe(1);
+      expect(badExport.stderr).toContain("unknown proxy engine");
+      void stateDir;
+    } finally {
+      await runCli(["down", "all", ...cfg], env);
+    }
+  }, 20000);
+
   test("starts an openvpn engine from a provider .ovpn profile", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "phi-openvpn-"));
     tempDirs.push(dir);
