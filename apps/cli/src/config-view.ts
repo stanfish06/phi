@@ -40,6 +40,14 @@ export interface ConfigView {
       interval: number;
     }>;
     rules: Array<{ type: string; values: string[]; outbound: string }>;
+    subscriptions: Array<{
+      name: string;
+      url: string | null;
+      enabled: boolean;
+      refreshInterval: number;
+      userAgent: string;
+      importRules: boolean;
+    }>;
     engines: Array<{
       name: string;
       binary: string;
@@ -134,6 +142,14 @@ export function configToView(config: PhiConfig): ConfigView {
         type: rule.type,
         values: rule.values,
         outbound: rule.outbound,
+      })),
+      subscriptions: config.proxy.subscriptions.map((subscription) => ({
+        name: subscription.name,
+        url: subscription.urlConfigured ? "[redacted]" : null,
+        enabled: subscription.enabled,
+        refreshInterval: subscription.refreshInterval,
+        userAgent: subscription.userAgent,
+        importRules: subscription.importRules,
       })),
       engines: config.proxy.engines.map((engine) => ({
         name: engine.name,
@@ -259,6 +275,19 @@ export function formatConfig(config: PhiConfig, color = false): string {
     lines.push(`  ${key("rules")}:`);
     for (const rule of view.proxy.rules) {
       lines.push(`    ${rule.type}(${rule.values.join(", ")}) -> ${rule.outbound}`);
+    }
+  }
+  if (view.proxy.subscriptions.length > 0) {
+    lines.push(`  ${key("subscriptions")}:`);
+    for (const subscription of view.proxy.subscriptions) {
+      lines.push(`    ${key(subscription.name)}`);
+      pairs("      ", [
+        ["url", subscription.url],
+        ["enabled", subscription.enabled],
+        ["refresh_interval", subscription.refreshInterval],
+        ["user_agent", subscription.userAgent],
+        ["import_rules", subscription.importRules],
+      ]);
     }
   }
   if (view.proxy.engines.length === 0) {

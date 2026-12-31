@@ -84,6 +84,17 @@ export interface ProxyRuleConfig {
   outbound: string;
 }
 
+export interface ProxySubscriptionConfig {
+  name: string;
+  url?: string;
+  urlFile?: string;
+  urlConfigured: boolean;
+  refreshInterval: number;
+  userAgent: string;
+  enabled: boolean;
+  importRules: boolean;
+}
+
 export interface ProxyEngineConfig {
   name: ProxyEngineName;
   enabled: boolean;
@@ -100,6 +111,7 @@ export interface ProxyConfig {
   groups: ProxyGroupConfig[];
   rules: ProxyRuleConfig[];
   final: string;
+  subscriptions: ProxySubscriptionConfig[];
   engines: ProxyEngineConfig[];
 }
 

@@ -70,6 +70,7 @@ function buildModel(
       { type: "ip_cidr", values: ["10.0.0.0/8", "fd00::/8"], outbound: "direct" },
     ],
     final: "proxy",
+    subscriptions: [],
     engines: [],
   };
 }

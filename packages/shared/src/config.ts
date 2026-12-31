@@ -16,10 +16,12 @@ import type {
   ProxyNodeType,
   ProxyRuleConfig,
   ProxyRuleType,
+  ProxySubscriptionConfig,
   ProxyTlsConfig,
   ProxyTransportConfig,
   ProxyTransportType,
 } from "./proxy";
+import { readSubscriptionSnapshot, type ProxySubscriptionSnapshot } from "./proxy-subscription";
 
 const SourceSchema = Schema.Struct({
   type: Schema.optional(Schema.Literals(["webhook"])),
@@ -163,6 +165,16 @@ const ProxyRuleSchema = Schema.Struct({
   outbound: Schema.String,
 });
 
+const ProxySubscriptionSchema = Schema.Struct({
+  url: Schema.optional(Schema.String),
+  url_env: Schema.optional(Schema.String),
+  url_file: Schema.optional(Schema.String),
+  refresh_interval: Schema.optional(Schema.Number),
+  user_agent: Schema.optional(Schema.String),
+  enabled: Schema.optional(Schema.Boolean),
+  import_rules: Schema.optional(Schema.Boolean),
+});
+
 const ProxyEngineSchema = Schema.Struct({
   enabled: Schema.optional(Schema.Boolean),
   binary: Schema.optional(Schema.String),
@@ -178,6 +190,7 @@ const ProxySchema = Schema.Struct({
   nodes: Schema.optional(Schema.Record(Schema.String, ProxyNodeSchema)),
   groups: Schema.optional(Schema.Record(Schema.String, ProxyGroupSchema)),
   rules: Schema.optional(Schema.Array(ProxyRuleSchema)),
+  subscriptions: Schema.optional(Schema.Record(Schema.String, ProxySubscriptionSchema)),
   engines: Schema.optional(Schema.Record(Schema.String, ProxyEngineSchema)),
 });
 
@@ -950,8 +963,80 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
       tolerance: group.tolerance,
     });
   }
+  const proxySubscriptions: ProxySubscriptionConfig[] = [];
+  const subscriptionSnapshots: Array<{ name: string; snapshot: ProxySubscriptionSnapshot }> = [];
+  for (const [name, subscription] of Object.entries(parsed.proxy?.subscriptions ?? {})) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) {
+      throw new Error(
+        `proxy.subscriptions.${name}: name must start with a letter or digit and contain only letters, digits, dots, underscores or dashes`,
+      );
+    }
+    const label = `proxy.subscriptions.${name}`;
+    const urlModes = [
+      subscription.url !== undefined ? "url" : undefined,
+      subscription.url_env ? "url_env" : undefined,
+      subscription.url_file ? "url_file" : undefined,
+    ].filter((mode): mode is string => mode !== undefined);
+    if (urlModes.length === 0) {
+      throw new Error(`${label}: set url, url_env or url_file`);
+    }
+    if (urlModes.length > 1) {
+      throw new Error(`${label}: set only one of url, url_env and url_file`);
+    }
+    if (subscription.url !== undefined && !subscription.url.trim()) {
+      throw new Error(`${label}.url must not be empty`);
+    }
+    const refreshInterval = subscription.refresh_interval ?? 3600;
+    if (!Number.isInteger(refreshInterval) || refreshInterval < 1) {
+      throw new Error(`${label}.refresh_interval must be a positive integer`);
+    }
+    const userAgent = subscription.user_agent?.trim() || "clash.meta";
+    if (subscription.user_agent !== undefined && !userAgent) {
+      throw new Error(`${label}.user_agent must not be empty`);
+    }
+    const url = resolveProxy
+      ? subscription.url !== undefined
+        ? subscription.url.trim()
+        : resolveProxySecret(`${label}.url`, subscription.url_env, subscription.url_file, true)
+      : undefined;
+    const enabled = subscription.enabled ?? true;
+    const importRules = subscription.import_rules ?? true;
+    proxySubscriptions.push({
+      name,
+      url,
+      ...(subscription.url_file
+        ? { urlFile: path.resolve(baseDir, expandHome(subscription.url_file)) }
+        : {}),
+      urlConfigured: true,
+      refreshInterval,
+      userAgent,
+      enabled,
+      importRules,
+    });
+    if (enabled) {
+      const snapshot = readSubscriptionSnapshot(defaults.stateDir, name);
+      if (snapshot) {
+        subscriptionSnapshots.push({ name, snapshot });
+        for (const node of snapshot.nodes) proxyNodes.push(node);
+        for (const group of snapshot.groups) proxyGroups.push(group);
+      }
+    }
+  }
+  const nodeNameSet = new Set<string>();
+  for (const node of proxyNodes) {
+    if (nodeNameSet.has(node.name)) {
+      throw new Error(`proxy node name ${node.name} conflicts with another node`);
+    }
+    nodeNameSet.add(node.name);
+  }
   const nodeNames = new Set(proxyNodes.map((node) => node.name));
-  const groupNames = new Set(proxyGroups.map((group) => group.name));
+  const groupNames = new Set<string>();
+  for (const group of proxyGroups) {
+    if (groupNames.has(group.name)) {
+      throw new Error(`proxy group name ${group.name} conflicts with another group`);
+    }
+    groupNames.add(group.name);
+  }
   for (const name of nodeNames) {
     if (name === "direct" || name === "DIRECT") {
       throw new Error(`proxy node name ${name} is reserved`);
@@ -1004,6 +1089,22 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
       values,
       outbound: rule.outbound,
     });
+  }
+  for (const { name, snapshot } of subscriptionSnapshots) {
+    const subscription = proxySubscriptions.find((item) => item.name === name);
+    if (!subscription?.importRules) continue;
+    for (const [index, rule] of snapshot.rules.entries()) {
+      if (!outbounds.has(rule.outbound)) {
+        throw new Error(
+          `proxy.subscriptions.${name}: rules[${index}] references unknown outbound: ${rule.outbound}`,
+        );
+      }
+      proxyRules.push({
+        type: rule.type,
+        values: [...rule.values],
+        outbound: rule.outbound,
+      });
+    }
   }
   const defaultFinal = proxyGroups[0]?.name ?? proxyNodes[0]?.name ?? "direct";
   const proxyFinal = parsed.proxy?.final?.trim() || defaultFinal;
@@ -1097,6 +1198,7 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
       groups: proxyGroups,
       rules: proxyRules,
       final: proxyFinal,
+      subscriptions: proxySubscriptions,
       engines: proxyEngines,
     },
   };

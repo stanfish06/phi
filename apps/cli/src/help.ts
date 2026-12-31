@@ -54,6 +54,7 @@ const GROUPS: Array<{ title: string; commands: Row[] }> = [
       ["proxy start [ENGINE...]", "Validate, render and start enabled proxy engines"],
       ["proxy stop [ENGINE...]", "Stop proxy engines"],
       ["proxy check [ENGINE...]", "Check engine process/API status without changing state"],
+      ["proxy subscription <cmd>", "Add, list, refresh or remove Clash/URI proxy subscriptions"],
     ],
   },
   {
@@ -343,11 +344,56 @@ const HELP: Record<string, CommandHelp> = {
     examples: ["email verify signed.eml"],
   },
   proxy: {
-    usage: "<start|stop|check> [ENGINE...]",
+    usage: "<start|stop|check|subscription> [ENGINE...]",
     description:
-      "Proxy engine lifecycle for enabled [proxy.engines.<name>] entries (singbox, clash, xray, dae, openvpn). start renders config, validates with the engine binary, stages config under the state directory and spawns detached; check combines pid liveness with the API probe when api_port is set.",
+      "Proxy engine lifecycle for enabled [proxy.engines.<name>] entries (singbox, clash, xray, dae, openvpn) and subscription management. start renders config, validates with the engine binary, stages config under the state directory and spawns detached; check combines pid liveness with the API probe when api_port is set.",
     flags: [],
-    examples: ["proxy start", "proxy start singbox", "proxy check clash", "proxy stop"],
+    examples: ["proxy start", "proxy check clash", "proxy subscription update"],
+  },
+  "proxy subscription": {
+    usage: "<add|list|update|remove> ... [--config PATH]",
+    description:
+      "Manage [proxy.subscriptions.<name>] sources: add writes the URL to subscriptions/<name>.url (0600) and appends config, update fetches Clash YAML or base64/plain URI lists into cached snapshots under the phi state directory, list shows counts and lastError without revealing URLs, remove deletes config and cache.",
+    flags: [],
+    examples: [
+      "proxy subscription add airport https://example.com/sub --refresh-interval 3600",
+      "proxy subscription update",
+      "proxy subscription list --json",
+      "proxy subscription remove airport",
+    ],
+  },
+  "proxy subscription add": {
+    usage:
+      "NAME URL|--url-env VAR|--url-file FILE [--refresh-interval N] [--user-agent UA] [--no-import-rules]",
+    description:
+      "Append a [proxy.subscriptions.<name>] table. A positional URL is written to subscriptions/<name>.url with mode 0600 next to phi.toml; url_env/url_file reference existing secrets. Validates config after writing and rolls back on error.",
+    flags: [
+      ["--refresh-interval N", "Refresh interval in seconds (default 3600)"],
+      ["--user-agent UA", "Subscription User-Agent (default clash.meta)"],
+      ["--no-import-rules", "Keep imported nodes/groups but skip subscription rules"],
+    ],
+    examples: ["proxy subscription add airport https://example.com/sub"],
+  },
+  "proxy subscription list": {
+    usage: "[--json] [--config PATH]",
+    description:
+      "List configured subscriptions with enabled state, interval, snapshot node/group/rule counts, update time and lastError. URLs are never printed.",
+    flags: [["--json", "Print machine-readable JSON"]],
+    examples: ["proxy subscription list"],
+  },
+  "proxy subscription update": {
+    usage: "[NAME...] [--json] [--config PATH]",
+    description:
+      "Fetch enabled subscriptions (or named ones), parse Clash YAML or URI lists, write raw body and parsed snapshot with mode 0600, and print counts and warnings. Failed refreshes keep the previous snapshot and record lastError; exits non-zero if any update fails.",
+    flags: [["--json", "Print per-subscription results as JSON"]],
+    examples: ["proxy subscription update", "proxy subscription update airport"],
+  },
+  "proxy subscription remove": {
+    usage: "NAME [--config PATH]",
+    description:
+      "Remove a subscription table from phi.toml, delete its cached snapshot/raw body and the managed subscriptions/<name>.url secret file when present.",
+    flags: [],
+    examples: ["proxy subscription remove airport"],
   },
   "proxy start": {
     usage: "[ENGINE...] [--config PATH]",

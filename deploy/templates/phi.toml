@@ -105,6 +105,12 @@ token_env = "PHI_GB_TOKEN"
 # type = "select" # select, url-test, fallback
 # proxies = ["example", "direct"]
 #
+# [proxy.subscriptions.airport]
+# url_file = "subscriptions/airport.url" # or url_env; phi proxy subscription add writes this file
+# refresh_interval = 3600
+# user_agent = "clash.meta"
+# import_rules = true
+#
 # [[proxy.rules]]
 # type = "domain_suffix"
 # values = ["example.com"]

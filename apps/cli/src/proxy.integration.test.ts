@@ -220,6 +220,140 @@ describe("phi proxy lifecycle", () => {
     expect(existsSync(path.join(stateDir, "singbox", "engine.pid"))).toBe(false);
   });
 
+  test("adds, updates, lists and removes proxy subscriptions", async () => {
+    const { env, cfg, configPath, stateDir } = setupProxy();
+    const yaml = `proxies:
+  - name: HK
+    type: socks5
+    server: 127.0.0.1
+    port: 1080
+proxy-groups:
+  - name: Auto
+    type: select
+    proxies: [HK, DIRECT]
+rules:
+  - DOMAIN-SUFFIX,example.org,Auto
+`;
+    let status = 200;
+    let body = yaml;
+    let seenUserAgent = "";
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        seenUserAgent = request.headers.get("user-agent") ?? "";
+        return new Response(status === 200 ? body : "upstream error", { status });
+      },
+    });
+    const url = `http://127.0.0.1:${server.port}/sub?token=secret123`;
+    try {
+      const added = await runCli(
+        [
+          "proxy",
+          "subscription",
+          "add",
+          "airport",
+          url,
+          "--refresh-interval",
+          "600",
+          "--user-agent",
+          "PhiTest/1",
+          "--config",
+          configPath,
+        ],
+        env,
+      );
+      expect(added.code).toBe(0);
+      expect(added.stdout).toContain("added subscription airport");
+      const configText = readFileSync(configPath, "utf8");
+      expect(configText).toContain("[proxy.subscriptions.airport]");
+      expect(configText).not.toContain("secret123");
+      expect(configText).toContain('url_file = "subscriptions/airport.url"');
+      const urlFile = path.join(path.dirname(configPath), "subscriptions", "airport.url");
+      expect(statSync(urlFile).mode & 0o777).toBe(0o600);
+      expect(readFileSync(urlFile, "utf8")).toContain("secret123");
+
+      const missing = await runCli(["proxy", "subscription", "add", "airport", url, ...cfg], env);
+      expect(missing.code).toBe(1);
+      expect(missing.stderr).toContain("already configured");
+
+      const listBefore = await runCli(["proxy", "subscription", "list", ...cfg], env);
+      expect(listBefore.code).toBe(0);
+      expect(listBefore.stdout).toContain("airport");
+      expect(listBefore.stdout).not.toContain("secret123");
+
+      const update = await runCli(["proxy", "subscription", "update", ...cfg], env);
+      expect(update.code).toBe(0);
+      expect(update.stdout).toContain("airport: updated nodes=1 groups=1 rules=1");
+      expect(seenUserAgent).toBe("PhiTest/1");
+      const snapshotPath = path.join(stateDir, "subscriptions", "airport.json");
+      expect(statSync(snapshotPath).mode & 0o777).toBe(0o600);
+      expect(existsSync(path.join(stateDir, "subscriptions", "airport.raw"))).toBe(true);
+
+      const listAfter = await runCli(["proxy", "subscription", "list", "--json", ...cfg], env);
+      expect(listAfter.code).toBe(0);
+      const listed = JSON.parse(listAfter.stdout) as Array<Record<string, unknown>>;
+      expect(listed[0]).toMatchObject({
+        name: "airport",
+        enabled: true,
+        refreshInterval: 600,
+        userAgent: "PhiTest/1",
+        importRules: true,
+        nodes: 1,
+        groups: 1,
+        rules: 1,
+        lastError: null,
+      });
+      expect(listAfter.stdout).not.toContain("secret123");
+
+      const start = await runCli(["proxy", "start", "singbox", ...cfg], env);
+      expect(start.code).toBe(0);
+      const rendered = JSON.parse(
+        readFileSync(path.join(stateDir, "singbox", "config.json"), "utf8"),
+      ) as {
+        outbounds: Array<{ tag?: string; type?: string }>;
+        route: { rules: Array<{ domain_suffix?: string[]; outbound?: string }> };
+      };
+      expect(rendered.outbounds.some((item) => item.tag === "HK")).toBe(true);
+      expect(
+        rendered.outbounds.some((item) => item.tag === "Auto" && item.type === "selector"),
+      ).toBe(true);
+      expect(rendered.route.rules).toContainEqual({
+        domain_suffix: ["example.org"],
+        outbound: "Auto",
+      });
+      await runCli(["proxy", "stop", "singbox", ...cfg], env);
+
+      status = 500;
+      const failed = await runCli(["proxy", "subscription", "update", ...cfg], env);
+      expect(failed.code).toBe(1);
+      expect(failed.stdout).toContain("airport: failed: HTTP 500");
+      const listFailed = await runCli(["proxy", "subscription", "list", "--json", ...cfg], env);
+      const failedItems = JSON.parse(listFailed.stdout) as Array<Record<string, unknown>>;
+      expect(failedItems[0]).toMatchObject({ nodes: 1, lastError: "HTTP 500" });
+
+      status = 200;
+      body = `socks://dXNlcjpwYXNz@socks.example.com:1080#%E9%A6%99%E6%B8%AF`;
+      const recovered = await runCli(["proxy", "subscription", "update", ...cfg], env);
+      expect(recovered.code).toBe(0);
+      expect(recovered.stdout).toContain("nodes=1 groups=0 rules=0");
+      const listRecovered = await runCli(["proxy", "subscription", "list", "--json", ...cfg], env);
+      const recoveredItems = JSON.parse(listRecovered.stdout) as Array<Record<string, unknown>>;
+      expect(recoveredItems[0]).toMatchObject({ nodes: 1, lastError: null });
+
+      const removed = await runCli(["proxy", "subscription", "remove", "airport", ...cfg], env);
+      expect(removed.code).toBe(0);
+      expect(readFileSync(configPath, "utf8")).not.toContain("[proxy.subscriptions.airport]");
+      expect(existsSync(snapshotPath)).toBe(false);
+      expect(existsSync(urlFile)).toBe(false);
+      const listEmpty = await runCli(["proxy", "subscription", "list", ...cfg], env);
+      expect(listEmpty.stdout).toContain("(no subscriptions)");
+    } finally {
+      server.stop(true);
+      await runCli(["down", "all", ...cfg], env);
+    }
+  }, 20000);
+
   test("starts an openvpn engine from a provider .ovpn profile", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "phi-openvpn-"));
     tempDirs.push(dir);

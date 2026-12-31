@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { getPhiPaths, loadConfig, parseListenAddress } from "./config";
@@ -647,6 +647,144 @@ plugin_opts = "obfs=http"
     );
     expect(() => loadConfig({ configPath, env: { HOME: dir, SS_PASS: "pass" } })).toThrow(
       "requires plugin",
+    );
+  });
+
+  test("merges subscription snapshots and validates collisions", () => {
+    const dir = tempDir();
+    const stateHome = path.join(dir, "state");
+    const stateDir = path.join(stateHome, "phi");
+    const subscriptionsDir = path.join(stateDir, "subscriptions");
+    mkdirSync(subscriptionsDir, { recursive: true });
+    const digest = "a".repeat(64);
+    writeFileSync(
+      path.join(subscriptionsDir, "airport.json"),
+      JSON.stringify({
+        version: 1,
+        name: "airport",
+        updatedAt: "2026-01-01T00:00:00.000Z",
+        nodes: [
+          {
+            name: "hk",
+            type: "socks",
+            server: "hk.example.com",
+            port: 1080,
+            alterId: 0,
+            security: "auto",
+            transport: { type: "tcp" },
+            tls: { enabled: false, insecure: false },
+            addresses: [],
+          },
+        ],
+        groups: [
+          {
+            name: "auto",
+            type: "select",
+            proxies: ["hk", "direct"],
+            url: "http://www.gstatic.com/generate_204",
+            interval: 300,
+          },
+        ],
+        rules: [{ type: "domain_suffix", values: ["example.com"], outbound: "auto" }],
+        warnings: [],
+      }),
+    );
+    const configPath = path.join(dir, "phi.toml");
+    writeFileSync(
+      configPath,
+      `
+[proxy]
+final = "auto"
+
+[proxy.nodes.local]
+type = "socks"
+server = "local.example.com"
+port = 1080
+
+[[proxy.rules]]
+type = "domain"
+values = ["local.example.com"]
+outbound = "direct"
+
+[proxy.subscriptions.airport]
+url_env = "SUB_URL"
+refresh_interval = 600
+user_agent = "TestAgent"
+import_rules = true
+`,
+    );
+    const noSecrets = loadConfig({
+      configPath,
+      resolveSecrets: false,
+      env: { HOME: dir, XDG_STATE_HOME: stateHome },
+    });
+    expect(noSecrets.proxy.subscriptions).toEqual([
+      {
+        name: "airport",
+        url: undefined,
+        urlConfigured: true,
+        refreshInterval: 600,
+        userAgent: "TestAgent",
+        enabled: true,
+        importRules: true,
+      },
+    ]);
+    expect(noSecrets.proxy.nodes.map((node) => node.name)).toEqual(["local", "hk"]);
+    expect(noSecrets.proxy.groups.map((group) => group.name)).toEqual(["auto"]);
+    expect(noSecrets.proxy.rules).toEqual([
+      { type: "domain", values: ["local.example.com"], outbound: "direct" },
+      { type: "domain_suffix", values: ["example.com"], outbound: "auto" },
+    ]);
+    expect(noSecrets.proxy.final).toBe("auto");
+
+    const resolved = loadConfig({
+      configPath,
+      resolveSecrets: "proxy",
+      env: { HOME: dir, XDG_STATE_HOME: stateHome, SUB_URL: `https://example.com/${digest}` },
+    });
+    expect(resolved.proxy.subscriptions[0]?.url).toBe(`https://example.com/${digest}`);
+
+    writeFileSync(
+      configPath,
+      `
+[proxy.nodes.hk]
+type = "socks"
+server = "local.example.com"
+port = 1080
+
+[proxy.subscriptions.airport]
+url = "https://example.com/sub"
+`,
+    );
+    expect(() => loadConfig({ configPath, env: { HOME: dir, XDG_STATE_HOME: stateHome } })).toThrow(
+      "conflicts with another node",
+    );
+
+    writeFileSync(
+      configPath,
+      `
+[proxy.subscriptions.bad]
+url = "https://example.com/sub"
+enabled = false
+`,
+    );
+    const disabled = loadConfig({
+      configPath,
+      env: { HOME: dir, XDG_STATE_HOME: stateHome },
+    });
+    expect(disabled.proxy.nodes).toEqual([]);
+    expect(disabled.proxy.subscriptions[0]?.enabled).toBe(false);
+
+    writeFileSync(
+      configPath,
+      `
+[proxy.subscriptions.bad]
+url = "https://example.com/sub"
+url_env = "SUB_URL"
+`,
+    );
+    expect(() => loadConfig({ configPath, env: { HOME: dir, XDG_STATE_HOME: stateHome } })).toThrow(
+      "set only one",
     );
   });
 

@@ -23,7 +23,7 @@ describe("CLI formatting and help", () => {
       configPath: "/tmp/phi.toml",
       configExists: true,
       backup: { dir: "/tmp/backups", keep: 14, targets: [] },
-      proxy: { nodes: [], groups: [], rules: [], final: "direct", engines: [] },
+      proxy: { nodes: [], groups: [], rules: [], final: "direct", subscriptions: [], engines: [] },
       mail: {
         enabled: true,
         listen: { host: "127.0.0.1", port: 8787 },
