@@ -1,25 +1,50 @@
 import type { ProxyNodeConfig } from "@phi/shared";
 import { createEngine } from "../engine";
-import { effectiveListen, requireSecret } from "../render";
+import { effectiveFingerprint, effectiveListen, requireSecret, wsHeaders } from "../render";
 
 function target(name: string): string {
   return name === "direct" ? "direct" : name;
 }
 
-function streamSettings(node: ProxyNodeConfig): Record<string, unknown> | undefined {
-  if (node.network === "tcp" && !node.tls && !node.skipCertVerify) return undefined;
+function streamSettings(
+  node: ProxyNodeConfig,
+  forceTls = false,
+): Record<string, unknown> | undefined {
+  const tlsActive = forceTls || node.tls.enabled || node.tls.insecure || Boolean(node.tls.reality);
+  if (node.transport.type === "tcp" && !tlsActive) return undefined;
   const stream: Record<string, unknown> = {
-    network: node.network,
-    security: node.tls ? "tls" : "none",
+    network: node.transport.type,
+    security: node.tls.reality ? "reality" : tlsActive ? "tls" : "none",
   };
-  if (node.tls) {
+  const serverName = node.tls.serverName ?? node.server;
+  if (node.tls.reality) {
+    stream.realitySettings = {
+      serverName,
+      publicKey: node.tls.reality.publicKey,
+      ...(node.tls.reality.shortId ? { shortId: node.tls.reality.shortId } : {}),
+      ...(node.tls.reality.spiderX ? { spiderX: node.tls.reality.spiderX } : {}),
+      fingerprint: effectiveFingerprint(node) ?? "chrome",
+      show: false,
+    };
+  } else if (tlsActive) {
+    const fingerprint = effectiveFingerprint(node);
     stream.tlsSettings = {
-      serverName: node.sni ?? node.server,
-      allowInsecure: node.skipCertVerify,
+      serverName,
+      allowInsecure: node.tls.insecure,
+      ...(node.tls.alpn ? { alpn: node.tls.alpn } : {}),
+      ...(fingerprint ? { fingerprint } : {}),
     };
   }
-  if (node.network === "ws") stream.wsSettings = { path: node.path ?? "/" };
-  if (node.network === "grpc") stream.grpcSettings = { serviceName: node.path ?? "" };
+  if (node.transport.type === "ws") {
+    const headers = wsHeaders(node);
+    stream.wsSettings = {
+      path: node.transport.path ?? "/",
+      ...(headers ? { headers } : {}),
+    };
+  }
+  if (node.transport.type === "grpc") {
+    stream.grpcSettings = { serviceName: node.transport.serviceName ?? "" };
+  }
   return stream;
 }
 
@@ -72,6 +97,9 @@ function renderOutbound(node: ProxyNodeConfig): Record<string, unknown> {
         },
       };
     case "shadowsocks":
+      if (node.plugin) {
+        throw new Error(`xray adapter does not support shadowsocks plugin for ${node.name}`);
+      }
       return {
         tag: node.name,
         protocol: "shadowsocks",
@@ -149,14 +177,7 @@ function renderOutbound(node: ProxyNodeConfig): Record<string, unknown> {
         },
       };
     case "trojan": {
-      const stream = streamSettings(node) ?? {
-        network: node.network,
-        security: "tls",
-        tlsSettings: {
-          serverName: node.sni ?? node.server,
-          allowInsecure: node.skipCertVerify,
-        },
-      };
+      const stream = streamSettings(node, true) as Record<string, unknown>;
       return {
         tag: node.name,
         protocol: "trojan",

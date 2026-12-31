@@ -432,9 +432,8 @@ enabled = false
     expect(resolved.proxy.nodes[0]?.password).toBe("node-pass");
     expect(resolved.proxy.nodes[1]).toMatchObject({
       uuid: "node-uuid",
-      network: "ws",
-      path: "/ws",
-      tls: true,
+      transport: { type: "ws", path: "/ws" },
+      tls: { enabled: true, serverName: "vmess.example.com", insecure: false },
       security: "auto",
       alterId: 0,
     });
@@ -508,6 +507,146 @@ api_port = 9090
     );
     expect(() => loadConfig({ configPath, env: { HOME: dir } })).toThrow(
       "api_port is not supported",
+    );
+  });
+
+  test("parses structured tls/transport fields, reality and shadowsocks plugins", () => {
+    const dir = tempDir();
+    const configPath = path.join(dir, "phi.toml");
+    writeFileSync(
+      configPath,
+      `
+[proxy.nodes.reality]
+type = "vless"
+server = "vless.example.com"
+port = 443
+uuid_env = "VLESS_UUID"
+flow = "xtls-rprx-vision"
+tls = { enabled = true, server_name = "cdn.example.com", insecure = false, alpn = ["h2", "http/1.1"], fingerprint = "chrome", reality = { public_key = "pub-key", short_id = "abcd", spider_x = "/" } }
+transport = { type = "grpc", service_name = "svc" }
+
+[proxy.nodes.ws]
+type = "vmess"
+server = "ws.example.com"
+port = 443
+uuid_env = "VLESS_UUID"
+transport = { type = "ws", path = "/ws", host = "front.example.com", headers = { "User-Agent" = "phi" } }
+
+[proxy.nodes.ss]
+type = "shadowsocks"
+server = "ss.example.com"
+port = 8388
+method = "aes-256-gcm"
+password_env = "SS_PASS"
+plugin = "obfs-local"
+plugin_opts = "obfs=http;obfs-host=example.com"
+`,
+    );
+    const config = loadConfig({
+      configPath,
+      resolveSecrets: "proxy",
+      env: { HOME: dir, VLESS_UUID: "uuid", SS_PASS: "pass" },
+    });
+    expect(config.proxy.nodes[0]).toMatchObject({
+      name: "reality",
+      transport: { type: "grpc", serviceName: "svc" },
+      tls: {
+        enabled: true,
+        serverName: "cdn.example.com",
+        insecure: false,
+        alpn: ["h2", "http/1.1"],
+        fingerprint: "chrome",
+        reality: { publicKey: "pub-key", shortId: "abcd", spiderX: "/" },
+      },
+    });
+    expect(config.proxy.nodes[1]).toMatchObject({
+      transport: {
+        type: "ws",
+        path: "/ws",
+        host: "front.example.com",
+        headers: { "User-Agent": "phi" },
+      },
+      tls: { enabled: false, insecure: false },
+    });
+    expect(config.proxy.nodes[2]).toMatchObject({
+      plugin: "obfs-local",
+      pluginOpts: "obfs=http;obfs-host=example.com",
+    });
+
+    writeFileSync(
+      configPath,
+      `
+[proxy.nodes.bad]
+type = "vless"
+server = "a.example.com"
+port = 443
+uuid_env = "VLESS_UUID"
+network = "ws"
+transport = { type = "ws", path = "/" }
+`,
+    );
+    expect(() => loadConfig({ configPath, env: { HOME: dir, VLESS_UUID: "uuid" } })).toThrow(
+      "not both",
+    );
+
+    writeFileSync(
+      configPath,
+      `
+[proxy.nodes.bad]
+type = "vless"
+server = "a.example.com"
+port = 443
+uuid_env = "VLESS_UUID"
+tls = { enabled = false, reality = { public_key = "pub" } }
+`,
+    );
+    expect(() => loadConfig({ configPath, env: { HOME: dir, VLESS_UUID: "uuid" } })).toThrow(
+      "require tls enabled",
+    );
+
+    writeFileSync(
+      configPath,
+      `
+[proxy.nodes.bad]
+type = "trojan"
+server = "a.example.com"
+port = 443
+password_env = "SS_PASS"
+tls = { reality = { public_key = "pub" } }
+`,
+    );
+    expect(() => loadConfig({ configPath, env: { HOME: dir, SS_PASS: "pass" } })).toThrow(
+      "only valid for vless",
+    );
+
+    writeFileSync(
+      configPath,
+      `
+[proxy.nodes.bad]
+type = "socks"
+server = "a.example.com"
+port = 1080
+transport = { type = "ws", path = "/" }
+`,
+    );
+    expect(() => loadConfig({ configPath, env: { HOME: dir } })).toThrow(
+      "only valid for vmess/vless/trojan",
+    );
+
+    writeFileSync(
+      configPath,
+      `
+[proxy.nodes.bad]
+type = "shadowsocks"
+server = "a.example.com"
+port = 8388
+method = "aes-256-gcm"
+password_env = "SS_PASS"
+plugin_opts = "obfs=http"
+`,
+    );
+    expect(() => loadConfig({ configPath, env: { HOME: dir, SS_PASS: "pass" } })).toThrow(
+      "requires plugin",
     );
   });
 

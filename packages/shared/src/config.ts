@@ -16,6 +16,9 @@ import type {
   ProxyNodeType,
   ProxyRuleConfig,
   ProxyRuleType,
+  ProxyTlsConfig,
+  ProxyTransportConfig,
+  ProxyTransportType,
 } from "./proxy";
 
 const SourceSchema = Schema.Struct({
@@ -82,6 +85,29 @@ const BackupSchema = Schema.Struct({
   targets: Schema.optional(Schema.Record(Schema.String, BackupTargetSchema)),
 });
 
+const ProxyTlsRealitySchema = Schema.Struct({
+  public_key: Schema.String,
+  short_id: Schema.optional(Schema.String),
+  spider_x: Schema.optional(Schema.String),
+});
+
+const ProxyTlsObjectSchema = Schema.Struct({
+  enabled: Schema.optional(Schema.Boolean),
+  server_name: Schema.optional(Schema.String),
+  insecure: Schema.optional(Schema.Boolean),
+  alpn: Schema.optional(Schema.Array(Schema.String)),
+  fingerprint: Schema.optional(Schema.String),
+  reality: Schema.optional(ProxyTlsRealitySchema),
+});
+
+const ProxyTransportSchema = Schema.Struct({
+  type: Schema.optional(Schema.Literals(["tcp", "ws", "grpc"])),
+  path: Schema.optional(Schema.String),
+  host: Schema.optional(Schema.String),
+  service_name: Schema.optional(Schema.String),
+  headers: Schema.optional(Schema.Record(Schema.String, Schema.String)),
+});
+
 const ProxyNodeSchema = Schema.Struct({
   type: Schema.Literals(["socks", "http", "shadowsocks", "vmess", "vless", "trojan", "wireguard"]),
   server: Schema.String,
@@ -98,8 +124,11 @@ const ProxyNodeSchema = Schema.Struct({
   sni: Schema.optional(Schema.String),
   network: Schema.optional(Schema.String),
   path: Schema.optional(Schema.String),
-  tls: Schema.optional(Schema.Boolean),
+  tls: Schema.optional(Schema.Union([Schema.Boolean, ProxyTlsObjectSchema])),
   skip_cert_verify: Schema.optional(Schema.Boolean),
+  transport: Schema.optional(ProxyTransportSchema),
+  plugin: Schema.optional(Schema.String),
+  plugin_opts: Schema.optional(Schema.String),
   private_key_env: Schema.optional(Schema.String),
   private_key_file: Schema.optional(Schema.String),
   peer_public_key_env: Schema.optional(Schema.String),
@@ -616,14 +645,16 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
   };
   const proxyNodes: ProxyNodeConfig[] = [];
   for (const [name, node] of Object.entries(parsed.proxy?.nodes ?? {})) {
+    const label = `proxy.nodes.${name}`;
     const type = node.type as ProxyNodeType;
     const server = node.server.trim();
-    if (!server) throw new Error(`proxy.nodes.${name}.server must not be empty`);
+    if (!server) throw new Error(`${label}.server must not be empty`);
     if (!Number.isInteger(node.port) || node.port < 1 || node.port > 65535) {
-      throw new Error(`proxy.nodes.${name}.port must be an integer between 1 and 65535`);
+      throw new Error(`${label}.port must be an integer between 1 and 65535`);
     }
     const requiresPassword = type === "shadowsocks" || type === "trojan";
     const requiresUuid = type === "vmess" || type === "vless";
+    const supportsTransport = type === "vmess" || type === "vless" || type === "trojan";
     const wireguardOnlyField =
       node.username ||
       node.password_env ||
@@ -638,10 +669,13 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
       node.network ||
       node.path ||
       node.tls !== undefined ||
-      node.skip_cert_verify !== undefined;
+      node.skip_cert_verify !== undefined ||
+      node.transport !== undefined ||
+      node.plugin !== undefined ||
+      node.plugin_opts !== undefined;
     if (type === "wireguard" && wireguardOnlyField) {
       throw new Error(
-        `proxy.nodes.${name}: wireguard only supports server/port, keys, addresses, mtu and reserved`,
+        `${label}: wireguard only supports server/port, keys, addresses, mtu and reserved`,
       );
     }
     if (type !== "wireguard") {
@@ -656,12 +690,12 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
         node.mtu !== undefined ||
         node.reserved !== undefined;
       if (wireguardOnlyConfig) {
-        throw new Error(`proxy.nodes.${name}: wireguard fields are only valid for type wireguard`);
+        throw new Error(`${label}: wireguard fields are only valid for type wireguard`);
       }
     }
     if (node.uuid_env || node.uuid_file) {
       if (!requiresUuid) {
-        throw new Error(`proxy.nodes.${name}.uuid is only valid for vmess/vless`);
+        throw new Error(`${label}.uuid is only valid for vmess/vless`);
       }
     }
     if (
@@ -671,73 +705,207 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
       type !== "socks" &&
       type !== "http"
     ) {
-      throw new Error(`proxy.nodes.${name}: unsupported node fields for type ${type}`);
+      throw new Error(`${label}: unsupported node fields for type ${type}`);
     }
     if (node.method && type !== "shadowsocks") {
-      throw new Error(`proxy.nodes.${name}.method is only valid for shadowsocks`);
+      throw new Error(`${label}.method is only valid for shadowsocks`);
     }
     if (type === "shadowsocks" && !node.method?.trim()) {
-      throw new Error(`proxy.nodes.${name}.method is required for shadowsocks`);
+      throw new Error(`${label}.method is required for shadowsocks`);
     }
     if ((node.alter_id !== undefined || node.security || node.flow) && !requiresUuid) {
-      throw new Error(`proxy.nodes.${name}: alter_id/security/flow are only valid for vmess/vless`);
+      throw new Error(`${label}: alter_id/security/flow are only valid for vmess/vless`);
     }
     if (node.flow && type !== "vless") {
-      throw new Error(`proxy.nodes.${name}.flow is only valid for vless`);
+      throw new Error(`${label}.flow is only valid for vless`);
     }
-    const network = (node.network ?? "tcp").trim().toLowerCase();
-    if (!["tcp", "ws", "grpc"].includes(network)) {
-      throw new Error(`proxy.nodes.${name}.network must be tcp, ws or grpc`);
+    if (node.plugin !== undefined && type !== "shadowsocks") {
+      throw new Error(`${label}.plugin is only valid for shadowsocks`);
     }
-    if (node.path && network === "tcp") {
-      throw new Error(`proxy.nodes.${name}.path requires network ws or grpc`);
+    if (node.plugin_opts !== undefined && type !== "shadowsocks") {
+      throw new Error(`${label}.plugin_opts is only valid for shadowsocks`);
     }
+    if (node.plugin_opts !== undefined && node.plugin === undefined) {
+      throw new Error(`${label}.plugin_opts requires plugin`);
+    }
+    if (node.plugin !== undefined && !node.plugin.trim()) {
+      throw new Error(`${label}.plugin must not be empty`);
+    }
+
+    if (
+      !supportsTransport &&
+      (node.transport !== undefined || node.network !== undefined || node.path !== undefined)
+    ) {
+      throw new Error(`${label}: transport is only valid for vmess/vless/trojan`);
+    }
+    const legacyTransportUsed = node.network !== undefined || node.path !== undefined;
+    if (node.transport && legacyTransportUsed) {
+      throw new Error(`${label}: use transport or network/path, not both`);
+    }
+    let transport: ProxyTransportConfig = { type: "tcp" };
+    if (node.transport) {
+      const transportType = (node.transport.type ?? "tcp") as ProxyTransportType;
+      const rawPath = node.transport.path?.trim() || undefined;
+      const host = node.transport.host?.trim() || undefined;
+      const rawServiceName = node.transport.service_name?.trim() || undefined;
+      let headers: Record<string, string> | undefined;
+      if (node.transport.headers) {
+        headers = {};
+        for (const [headerName, headerValue] of Object.entries(node.transport.headers)) {
+          const trimmedName = headerName.trim();
+          const trimmedValue = headerValue.trim();
+          if (!trimmedName || !trimmedValue) {
+            throw new Error(`${label}.transport.headers contains an empty name or value`);
+          }
+          headers[trimmedName] = trimmedValue;
+        }
+        if (Object.keys(headers).length === 0) headers = undefined;
+      }
+      if (transportType === "grpc") {
+        if (rawPath && rawServiceName && rawPath !== rawServiceName) {
+          throw new Error(`${label}.transport: use path or service_name for grpc, not both`);
+        }
+        if (host || headers) {
+          throw new Error(`${label}.transport: host/headers are only valid for ws`);
+        }
+        const serviceName = rawServiceName ?? rawPath;
+        transport = {
+          type: "grpc",
+          ...(serviceName ? { serviceName } : {}),
+        };
+      } else if (transportType === "ws") {
+        if (rawServiceName) {
+          throw new Error(`${label}.transport.service_name is only valid for grpc`);
+        }
+        transport = {
+          type: "ws",
+          ...(rawPath ? { path: rawPath } : {}),
+          ...(host ? { host } : {}),
+          ...(headers ? { headers } : {}),
+        };
+      } else if (rawPath || rawServiceName || host || headers) {
+        throw new Error(`${label}.transport: path/host/service_name/headers require ws or grpc`);
+      }
+    } else {
+      const network = (node.network ?? "tcp").trim().toLowerCase();
+      if (!["tcp", "ws", "grpc"].includes(network)) {
+        throw new Error(`${label}.network must be tcp, ws or grpc`);
+      }
+      const pathValue = node.path?.trim() || undefined;
+      if (pathValue && network === "tcp") {
+        throw new Error(`${label}.path requires network ws or grpc`);
+      }
+      if (network === "ws") {
+        transport = { type: "ws", ...(pathValue ? { path: pathValue } : {}) };
+      } else if (network === "grpc") {
+        transport = { type: "grpc", ...(pathValue ? { serviceName: pathValue } : {}) };
+      }
+    }
+
+    if (
+      !supportsTransport &&
+      (node.tls !== undefined || node.sni !== undefined || node.skip_cert_verify !== undefined)
+    ) {
+      throw new Error(`${label}: tls fields are only valid for vmess/vless/trojan`);
+    }
+    const rawTls = node.tls;
+    let tlsEnabled = false;
+    let tlsServerName: string | undefined;
+    let tlsInsecure = false;
+    let tlsAlpn: string[] | undefined;
+    let tlsFingerprint: string | undefined;
+    let reality: { publicKey: string; shortId?: string; spiderX?: string } | undefined;
+    if (rawTls === undefined || typeof rawTls === "boolean") {
+      tlsEnabled = rawTls === true;
+      tlsServerName = node.sni?.trim() || undefined;
+      tlsInsecure = node.skip_cert_verify ?? false;
+    } else {
+      if (node.sni !== undefined || node.skip_cert_verify !== undefined) {
+        throw new Error(`${label}: use tls table or sni/skip_cert_verify, not both`);
+      }
+      tlsEnabled = rawTls.enabled ?? true;
+      tlsServerName = rawTls.server_name?.trim() || undefined;
+      tlsInsecure = rawTls.insecure ?? false;
+      if (rawTls.alpn) {
+        const entries = rawTls.alpn.map((value) => value.trim());
+        if (entries.some((value) => !value)) {
+          throw new Error(`${label}.tls.alpn contains an empty value`);
+        }
+        tlsAlpn = entries.length > 0 ? entries : undefined;
+      }
+      tlsFingerprint = rawTls.fingerprint?.trim() || undefined;
+      if (rawTls.reality) {
+        const publicKey = rawTls.reality.public_key.trim();
+        if (!publicKey) {
+          throw new Error(`${label}.tls.reality.public_key must not be empty`);
+        }
+        reality = {
+          publicKey,
+          ...(rawTls.reality.short_id?.trim() ? { shortId: rawTls.reality.short_id.trim() } : {}),
+          ...(rawTls.reality.spider_x?.trim() ? { spiderX: rawTls.reality.spider_x.trim() } : {}),
+        };
+      }
+      if (!tlsEnabled && (tlsAlpn || tlsFingerprint || reality)) {
+        throw new Error(`${label}.tls: alpn/fingerprint/reality require tls enabled`);
+      }
+    }
+    if (reality && type !== "vless") {
+      throw new Error(`${label}.tls.reality is only valid for vless`);
+    }
+    if (type === "trojan") tlsEnabled = true;
+    if (!tlsEnabled && (tlsAlpn || tlsFingerprint || reality)) {
+      throw new Error(`${label}.tls: alpn/fingerprint/reality require tls enabled`);
+    }
+    const tls: ProxyTlsConfig = {
+      enabled: tlsEnabled,
+      ...(tlsServerName ? { serverName: tlsServerName } : {}),
+      insecure: tlsInsecure,
+      ...(tlsAlpn ? { alpn: tlsAlpn } : {}),
+      ...(tlsFingerprint ? { fingerprint: tlsFingerprint } : {}),
+      ...(reality ? { reality } : {}),
+    };
+
     const password = resolveProxySecret(
-      `proxy.nodes.${name}.password`,
+      `${label}.password`,
       node.password_env,
       node.password_file,
       requiresPassword,
     );
-    const uuid = resolveProxySecret(
-      `proxy.nodes.${name}.uuid`,
-      node.uuid_env,
-      node.uuid_file,
-      requiresUuid,
-    );
+    const uuid = resolveProxySecret(`${label}.uuid`, node.uuid_env, node.uuid_file, requiresUuid);
     const privateKey = resolveProxySecret(
-      `proxy.nodes.${name}.private_key`,
+      `${label}.private_key`,
       node.private_key_env,
       node.private_key_file,
       type === "wireguard",
     );
     const peerPublicKey = resolveProxySecret(
-      `proxy.nodes.${name}.peer_public_key`,
+      `${label}.peer_public_key`,
       node.peer_public_key_env,
       node.peer_public_key_file,
       type === "wireguard",
     );
     const preSharedKey = resolveProxySecret(
-      `proxy.nodes.${name}.pre_shared_key`,
+      `${label}.pre_shared_key`,
       node.pre_shared_key_env,
       node.pre_shared_key_file,
       false,
     );
     const addresses = (node.addresses ?? []).map((value) => value.trim()).filter(Boolean);
     if (type === "wireguard" && addresses.length === 0) {
-      throw new Error(`proxy.nodes.${name}.addresses must contain at least one CIDR for wireguard`);
+      throw new Error(`${label}.addresses must contain at least one CIDR for wireguard`);
     }
     if (
       node.mtu !== undefined &&
       (!Number.isInteger(node.mtu) || node.mtu < 576 || node.mtu > 65535)
     ) {
-      throw new Error(`proxy.nodes.${name}.mtu must be an integer between 576 and 65535`);
+      throw new Error(`${label}.mtu must be an integer between 576 and 65535`);
     }
     if (
       node.reserved !== undefined &&
       (node.reserved.length !== 3 ||
         node.reserved.some((value) => !Number.isInteger(value) || value < 0 || value > 255))
     ) {
-      throw new Error(`proxy.nodes.${name}.reserved must contain three bytes (0..255)`);
+      throw new Error(`${label}.reserved must contain three bytes (0..255)`);
     }
     proxyNodes.push({
       name,
@@ -751,11 +919,10 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
       alterId: node.alter_id ?? 0,
       security: node.security ?? "auto",
       flow: node.flow?.trim() || undefined,
-      sni: node.sni?.trim() || undefined,
-      network,
-      path: node.path?.trim() || undefined,
-      tls: node.tls ?? false,
-      skipCertVerify: node.skip_cert_verify ?? false,
+      transport,
+      tls,
+      ...(node.plugin ? { plugin: node.plugin.trim() } : {}),
+      ...(node.plugin_opts?.trim() ? { pluginOpts: node.plugin_opts.trim() } : {}),
       privateKey,
       peerPublicKey,
       preSharedKey,

@@ -1,6 +1,6 @@
 import type { ProxyNodeConfig } from "@phi/shared";
 import { createEngine } from "../engine";
-import { effectiveListen, requireSecret } from "../render";
+import { effectiveFingerprint, effectiveListen, requireSecret, wsHeaders } from "../render";
 
 function scalar(value: unknown): string {
   if (typeof value === "string") return JSON.stringify(value);
@@ -16,6 +16,85 @@ function scalar(value: unknown): string {
 
 function target(name: string): string {
   return name === "direct" ? "DIRECT" : name;
+}
+
+function clashTls(
+  node: ProxyNodeConfig,
+  serverNameKey: "servername" | "sni",
+): Record<string, unknown> {
+  if (!node.tls.enabled && !node.tls.insecure && !node.tls.reality) {
+    return { tls: false };
+  }
+  const fingerprint = effectiveFingerprint(node);
+  return {
+    tls: true,
+    [serverNameKey]: node.tls.serverName ?? node.server,
+    "skip-cert-verify": node.tls.insecure,
+    ...(node.tls.alpn ? { alpn: node.tls.alpn } : {}),
+    ...(fingerprint ? { "client-fingerprint": fingerprint } : {}),
+    ...(node.tls.reality
+      ? {
+          "reality-opts": {
+            "public-key": node.tls.reality.publicKey,
+            ...(node.tls.reality.shortId ? { "short-id": node.tls.reality.shortId } : {}),
+          },
+        }
+      : {}),
+  };
+}
+
+function clashTransport(node: ProxyNodeConfig): Record<string, unknown> {
+  if (node.transport.type === "ws") {
+    const headers = wsHeaders(node);
+    return {
+      network: "ws",
+      "ws-opts": {
+        path: node.transport.path ?? "/",
+        ...(headers ? { headers } : {}),
+      },
+    };
+  }
+  if (node.transport.type === "grpc") {
+    return {
+      network: "grpc",
+      "grpc-opts": { "grpc-service-name": node.transport.serviceName ?? "" },
+    };
+  }
+  return { network: "tcp" };
+}
+
+function pluginOptions(raw: string | undefined): Record<string, unknown> {
+  const options: Record<string, unknown> = {};
+  if (!raw) return options;
+  for (const part of raw.split(";")) {
+    const entry = part.trim();
+    if (!entry) continue;
+    const index = entry.indexOf("=");
+    if (index === -1) {
+      options[entry] = true;
+    } else {
+      options[entry.slice(0, index).trim()] = entry.slice(index + 1).trim();
+    }
+  }
+  return options;
+}
+
+function clashShadowsocksPlugin(node: ProxyNodeConfig): Record<string, unknown> {
+  if (!node.plugin) return {};
+  const plugin =
+    node.plugin === "obfs-local" || node.plugin === "simple-obfs" ? "obfs" : node.plugin;
+  const options = pluginOptions(node.pluginOpts);
+  if (plugin === "obfs") {
+    if (options.obfs) {
+      options.mode = options.obfs;
+      delete options.obfs;
+    }
+    if (options["obfs-host"]) {
+      options.host = options["obfs-host"];
+      delete options["obfs-host"];
+    }
+  }
+  return { plugin, "plugin-opts": options };
 }
 
 function renderNode(node: ProxyNodeConfig): Record<string, unknown> {
@@ -46,60 +125,38 @@ function renderNode(node: ProxyNodeConfig): Record<string, unknown> {
         type: "ss",
         cipher: node.method,
         password: requireSecret(node.password, `${label}.password`),
+        ...clashShadowsocksPlugin(node),
       };
     case "vmess": {
-      if (node.network === "grpc") {
-        throw new Error(`clash adapter does not support grpc transport for ${node.name}`);
-      }
       const result: Record<string, unknown> = {
         ...base,
         type: "vmess",
         uuid: requireSecret(node.uuid, `${label}.uuid`),
         alterId: node.alterId,
         cipher: "auto",
-        tls: node.tls,
-        ...(node.tls
-          ? { servername: node.sni ?? node.server, "skip-cert-verify": node.skipCertVerify }
-          : {}),
-        network: node.network === "ws" ? "ws" : "tcp",
+        ...clashTls(node, "servername"),
+        ...clashTransport(node),
       };
-      if (node.network === "ws") result["ws-opts"] = { path: node.path ?? "/" };
       return result;
     }
     case "vless": {
-      if (node.network === "grpc") {
-        throw new Error(`clash adapter does not support grpc transport for ${node.name}`);
-      }
-      const result: Record<string, unknown> = {
+      return {
         ...base,
         type: "vless",
         uuid: requireSecret(node.uuid, `${label}.uuid`),
-        tls: node.tls,
         ...(node.flow ? { flow: node.flow } : {}),
-        ...(node.tls
-          ? { servername: node.sni ?? node.server, "skip-cert-verify": node.skipCertVerify }
-          : {}),
-        network: node.network === "ws" ? "ws" : "tcp",
+        ...clashTls(node, "servername"),
+        ...clashTransport(node),
       };
-      if (node.network === "ws") result["ws-opts"] = { path: node.path ?? "/" };
-      return result;
     }
     case "trojan": {
-      if (node.network === "grpc") {
-        throw new Error(`clash adapter does not support grpc transport for ${node.name}`);
-      }
-      const result: Record<string, unknown> = {
+      return {
         ...base,
         type: "trojan",
         password: requireSecret(node.password, `${label}.password`),
-        sni: node.sni ?? node.server,
-        "skip-cert-verify": node.skipCertVerify,
+        ...clashTls(node, "sni"),
+        ...(node.transport.type === "tcp" ? {} : clashTransport(node)),
       };
-      if (node.network === "ws") {
-        result.network = "ws";
-        result["ws-opts"] = { path: node.path ?? "/" };
-      }
-      return result;
     }
     case "wireguard": {
       const ipv4 = node.addresses.find((item) => !item.includes(":"))?.replace(/\/\d+$/, "");

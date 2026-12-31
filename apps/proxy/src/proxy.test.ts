@@ -19,9 +19,8 @@ function node(
     port: 443,
     alterId: 0,
     security: "auto",
-    network: "tcp",
-    tls: false,
-    skipCertVerify: false,
+    transport: { type: "tcp" },
+    tls: { enabled: false, insecure: false },
     addresses: [],
     ...overrides,
   };
@@ -44,13 +43,22 @@ function buildModel(
       name: "vmess",
       type: "vmess",
       uuid: "vmess-uuid",
-      network: "ws",
-      path: "/ws",
-      tls: true,
-      sni: "vmess.example.com",
+      transport: { type: "ws", path: "/ws" },
+      tls: { enabled: true, serverName: "vmess.example.com", insecure: false },
     }),
-    node({ name: "vless", type: "vless", uuid: "vless-uuid", flow: "xtls-rprx-vision", tls: true }),
-    node({ name: "trojan", type: "trojan", password: "trojan-pass", tls: true }),
+    node({
+      name: "vless",
+      type: "vless",
+      uuid: "vless-uuid",
+      flow: "xtls-rprx-vision",
+      tls: { enabled: true, insecure: false },
+    }),
+    node({
+      name: "trojan",
+      type: "trojan",
+      password: "trojan-pass",
+      tls: { enabled: true, insecure: false },
+    }),
   ];
   return {
     inbound: options.inbound,
@@ -306,6 +314,152 @@ describe("proxy adapters", () => {
       network: "tcp,udp",
       outboundTag: "vmess",
     });
+  });
+
+  test("renders reality, ws host headers, grpc and shadowsocks plugins with explicit limits", () => {
+    const model = buildModel();
+    model.nodes = [
+      node({
+        name: "reality",
+        type: "vless",
+        uuid: "reality-uuid",
+        flow: "xtls-rprx-vision",
+        transport: { type: "grpc", serviceName: "grpc-svc" },
+        tls: {
+          enabled: true,
+          serverName: "cdn.example.com",
+          insecure: false,
+          alpn: ["h2"],
+          fingerprint: "firefox",
+          reality: { publicKey: "reality-pub", shortId: "abcd", spiderX: "/x" },
+        },
+      }),
+      node({
+        name: "ws-host",
+        type: "vmess",
+        uuid: "ws-uuid",
+        transport: {
+          type: "ws",
+          path: "/ws",
+          host: "front.example.com",
+          headers: { "X-Test": "1" },
+        },
+        tls: { enabled: true, serverName: "front.example.com", insecure: false },
+      }),
+      node({
+        name: "ss-plugin",
+        type: "shadowsocks",
+        method: "aes-256-gcm",
+        password: "ss-pass",
+        plugin: "obfs-local",
+        pluginOpts: "obfs=http;obfs-host=example.com",
+      }),
+    ];
+    const singbox = JSON.parse(singboxEngine.renderConfig(context("singbox", model))) as {
+      outbounds: Array<Record<string, unknown>>;
+    };
+    expect(singbox.outbounds.find((item) => item.tag === "reality")).toMatchObject({
+      transport: { type: "grpc", service_name: "grpc-svc" },
+      tls: {
+        enabled: true,
+        server_name: "cdn.example.com",
+        alpn: ["h2"],
+        utls: { enabled: true, fingerprint: "firefox" },
+        reality: { enabled: true, public_key: "reality-pub", short_id: "abcd" },
+      },
+    });
+    expect(singbox.outbounds.find((item) => item.tag === "ws-host")).toMatchObject({
+      transport: {
+        type: "ws",
+        path: "/ws",
+        headers: { Host: "front.example.com", "X-Test": "1" },
+      },
+    });
+    expect(singbox.outbounds.find((item) => item.tag === "ss-plugin")).toMatchObject({
+      plugin: "obfs-local",
+      plugin_opts: "obfs=http;obfs-host=example.com",
+    });
+
+    const clash = clashEngine.renderConfig(context("clash", model));
+    expect(clash).toContain('reality-opts: { public-key: "reality-pub", short-id: "abcd" }');
+    expect(clash).toContain('grpc-opts: { grpc-service-name: "grpc-svc" }');
+    expect(clash).toContain('client-fingerprint: "firefox"');
+    expect(clash).toContain('Host: "front.example.com"');
+    expect(clash).toContain('X-Test: "1"');
+    expect(clash).toContain('plugin: "obfs"');
+    expect(clash).toContain('mode: "http"');
+
+    model.groups = [];
+    model.final = "reality";
+    const xrayModel = {
+      ...model,
+      nodes: model.nodes.filter((item) => item.name !== "ss-plugin"),
+    };
+    const xray = JSON.parse(xrayEngine.renderConfig(context("xray", xrayModel))) as {
+      outbounds: Array<Record<string, unknown>>;
+    };
+    expect(xray.outbounds.find((item) => item.tag === "reality")).toMatchObject({
+      streamSettings: {
+        network: "grpc",
+        security: "reality",
+        realitySettings: {
+          serverName: "cdn.example.com",
+          publicKey: "reality-pub",
+          shortId: "abcd",
+          spiderX: "/x",
+          fingerprint: "firefox",
+        },
+        grpcSettings: { serviceName: "grpc-svc" },
+      },
+    });
+    expect(xray.outbounds.find((item) => item.tag === "ws-host")).toMatchObject({
+      streamSettings: {
+        wsSettings: {
+          path: "/ws",
+          headers: { Host: "front.example.com", "X-Test": "1" },
+        },
+      },
+    });
+    const pluginOnly = {
+      ...model,
+      inbound: undefined,
+      nodes: model.nodes.filter((item) => item.name === "ss-plugin"),
+      final: "ss-plugin",
+    };
+    expect(() => xrayEngine.renderConfig(context("xray", pluginOnly))).toThrow("plugin");
+
+    const daeReality = {
+      ...model,
+      inbound: undefined,
+      nodes: [model.nodes.find((item) => item.name === "reality") as ProxyNodeConfig],
+    };
+    expect(() => daeEngine.renderConfig(context("dae", daeReality))).toThrow("reality");
+    const daeAlpn = {
+      ...model,
+      inbound: undefined,
+      nodes: [
+        node({
+          name: "tls-alpn",
+          type: "vless",
+          uuid: "uuid",
+          tls: { enabled: true, alpn: ["h2"], insecure: false },
+        }),
+      ],
+    };
+    expect(() => daeEngine.renderConfig(context("dae", daeAlpn))).toThrow("alpn");
+    const daeWsHost = {
+      ...model,
+      inbound: undefined,
+      nodes: [
+        node({
+          name: "ws-host",
+          type: "vless",
+          uuid: "uuid",
+          transport: { type: "ws", path: "/ws", host: "front.example.com" },
+        }),
+      ],
+    };
+    expect(() => daeEngine.renderConfig(context("dae", daeWsHost))).toThrow("host/headers");
   });
 
   test("dae renders nodes/groups/routing and rejects local inbounds", () => {

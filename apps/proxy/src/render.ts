@@ -19,21 +19,55 @@ export function effectiveListen(context: ProxyEngineContext): string {
   return inbound.allowLan ? "0.0.0.0" : inbound.listen;
 }
 
+export function effectiveFingerprint(node: ProxyNodeConfig): string | undefined {
+  if (node.tls.fingerprint) return node.tls.fingerprint;
+  if (node.tls.reality) return "chrome";
+  return undefined;
+}
+
 export function nodeTls(node: ProxyNodeConfig): Record<string, unknown> | undefined {
-  if (!node.tls && !node.skipCertVerify) return undefined;
+  const { tls } = node;
+  if (!tls.enabled && !tls.insecure && !tls.reality) return undefined;
+  const fingerprint = effectiveFingerprint(node);
   return {
     enabled: true,
-    server_name: node.sni ?? node.server,
-    insecure: node.skipCertVerify,
+    server_name: tls.serverName ?? node.server,
+    insecure: tls.insecure,
+    ...(tls.alpn ? { alpn: tls.alpn } : {}),
+    ...(fingerprint ? { utls: { enabled: true, fingerprint } } : {}),
+    ...(tls.reality
+      ? {
+          reality: {
+            enabled: true,
+            public_key: tls.reality.publicKey,
+            ...(tls.reality.shortId ? { short_id: tls.reality.shortId } : {}),
+          },
+        }
+      : {}),
   };
 }
 
-export function nodeTransport(node: ProxyNodeConfig): Record<string, unknown> | undefined {
-  if (node.network === "ws") {
-    return { type: "ws", path: node.path ?? "/" };
+export function wsHeaders(node: ProxyNodeConfig): Record<string, string> | undefined {
+  const headers: Record<string, string> = { ...node.transport.headers };
+  if (node.transport.host) {
+    const existing = Object.keys(headers).find((key) => key.toLowerCase() === "host");
+    if (existing) headers[existing] = node.transport.host;
+    else headers.Host = node.transport.host;
   }
-  if (node.network === "grpc") {
-    return { type: "grpc", service_name: node.path ?? "" };
+  return Object.keys(headers).length > 0 ? headers : undefined;
+}
+
+export function nodeTransport(node: ProxyNodeConfig): Record<string, unknown> | undefined {
+  if (node.transport.type === "ws") {
+    const headers = wsHeaders(node);
+    return {
+      type: "ws",
+      path: node.transport.path ?? "/",
+      ...(headers ? { headers } : {}),
+    };
+  }
+  if (node.transport.type === "grpc") {
+    return { type: "grpc", service_name: node.transport.serviceName ?? "" };
   }
   return undefined;
 }

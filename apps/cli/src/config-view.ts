@@ -119,8 +119,8 @@ export function configToView(config: PhiConfig): ConfigView {
         server: node.server,
         port: node.port,
         method: node.method ?? null,
-        network: node.network,
-        tls: node.tls,
+        network: node.transport.type,
+        tls: node.tls.enabled,
         credentials: node.password || node.uuid ? "[redacted]" : null,
       })),
       groups: config.proxy.groups.map((group) => ({

@@ -12,8 +12,20 @@ function target(name: string): string {
 
 function renderNode(node: ProxyNodeConfig): string {
   const label = `proxy.nodes.${node.name}`;
-  if (node.network === "grpc") {
+  if (node.transport.type === "grpc") {
     throw new Error(`dae adapter does not support grpc transport for ${node.name}`);
+  }
+  if (node.tls.reality) {
+    throw new Error(`dae adapter does not support reality tls for ${node.name}`);
+  }
+  if (node.tls.alpn || node.tls.fingerprint) {
+    throw new Error(`dae adapter does not support tls alpn/fingerprint for ${node.name}`);
+  }
+  if (node.transport.host || node.transport.headers) {
+    throw new Error(`dae adapter does not support ws host/headers for ${node.name}`);
+  }
+  if (node.plugin) {
+    throw new Error(`dae adapter does not support shadowsocks plugin for ${node.name}`);
   }
   const lines: string[] = ["node {", `    tag: ${quote(node.name)}`];
   const typeMap: Record<ProxyNodeConfig["type"], string> = {
@@ -66,14 +78,14 @@ function renderNode(node: ProxyNodeConfig): string {
       break;
   }
   if (node.type === "vmess" || node.type === "vless" || node.type === "trojan") {
-    if (node.tls || node.type === "trojan") {
+    if (node.tls.enabled || node.tls.insecure || node.type === "trojan") {
       lines.push("    tls: true");
-      if (node.sni) lines.push(`    sni: ${quote(node.sni)}`);
-      if (node.skipCertVerify) lines.push("    skip_cert_verify: true");
+      if (node.tls.serverName) lines.push(`    sni: ${quote(node.tls.serverName)}`);
+      if (node.tls.insecure) lines.push("    skip_cert_verify: true");
     }
-    if (node.network === "ws") {
+    if (node.transport.type === "ws") {
       lines.push("    network: 'ws'");
-      if (node.path) lines.push(`    path: ${quote(node.path)}`);
+      if (node.transport.path) lines.push(`    path: ${quote(node.transport.path)}`);
     }
   }
   lines.push("}");

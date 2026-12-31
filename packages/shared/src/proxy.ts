@@ -11,6 +11,30 @@ export type ProxyNodeType =
   | "wireguard";
 export type ProxyGroupType = "select" | "url-test" | "fallback";
 export type ProxyRuleType = "domain" | "domain_suffix" | "ip_cidr";
+export type ProxyTransportType = "tcp" | "ws" | "grpc";
+
+export interface ProxyRealityConfig {
+  publicKey: string;
+  shortId?: string;
+  spiderX?: string;
+}
+
+export interface ProxyTlsConfig {
+  enabled: boolean;
+  serverName?: string;
+  insecure: boolean;
+  alpn?: string[];
+  fingerprint?: string;
+  reality?: ProxyRealityConfig;
+}
+
+export interface ProxyTransportConfig {
+  type: ProxyTransportType;
+  path?: string;
+  host?: string;
+  serviceName?: string;
+  headers?: Record<string, string>;
+}
 
 export interface ProxyInboundConfig {
   listen: string;
@@ -33,11 +57,10 @@ export interface ProxyNodeConfig {
   alterId: number;
   security: string;
   flow?: string;
-  sni?: string;
-  network: string;
-  path?: string;
-  tls: boolean;
-  skipCertVerify: boolean;
+  transport: ProxyTransportConfig;
+  tls: ProxyTlsConfig;
+  plugin?: string;
+  pluginOpts?: string;
   privateKey?: string;
   peerPublicKey?: string;
   preSharedKey?: string;

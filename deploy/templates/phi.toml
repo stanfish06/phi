@@ -80,6 +80,16 @@ token_env = "PHI_GB_TOKEN"
 # method = "aes-256-gcm"
 # password_env = "PHI_PROXY_NODE_PASSWORD"
 #
+# Structured transport/TLS (legacy flat network/path/tls/sni still accepted):
+# [proxy.nodes.reality]
+# type = "vless"
+# server = "vless.example.com"
+# port = 443
+# uuid_env = "PHI_VLESS_UUID"
+# flow = "xtls-rprx-vision"
+# tls = { enabled = true, server_name = "cdn.example.com", fingerprint = "chrome", reality = { public_key = "...", short_id = "..." } }
+# transport = { type = "ws", path = "/ws", host = "cdn.example.com" }
+#
 # [proxy.nodes.wg]
 # type = "wireguard"
 # server = "wg.example.com"

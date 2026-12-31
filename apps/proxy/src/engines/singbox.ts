@@ -31,6 +31,8 @@ function renderNode(node: ProxyNodeConfig, context: ProxyEngineContext): Record<
         type: "shadowsocks",
         method: node.method,
         password: requireSecret(node.password, `${label}.password`),
+        ...(node.plugin ? { plugin: node.plugin } : {}),
+        ...(node.pluginOpts ? { plugin_opts: node.pluginOpts } : {}),
       };
     case "vmess": {
       const tls = nodeTls(node);
@@ -60,8 +62,8 @@ function renderNode(node: ProxyNodeConfig, context: ProxyEngineContext): Record<
     case "trojan": {
       const tls = nodeTls(node) ?? {
         enabled: true,
-        server_name: node.sni ?? node.server,
-        insecure: node.skipCertVerify,
+        server_name: node.tls.serverName ?? node.server,
+        insecure: node.tls.insecure,
       };
       const transport = nodeTransport(node);
       return {
@@ -143,9 +145,6 @@ export const singboxEngine = createEngine({
       }
     }
     for (const node of context.model.nodes) {
-      if (node.network === "grpc" && node.type === "socks") {
-        throw new Error(`singbox socks node ${node.name} does not support grpc transport`);
-      }
       outbounds.push(renderNode(node, context));
     }
     outbounds.push({ type: "direct", tag: "direct" });
