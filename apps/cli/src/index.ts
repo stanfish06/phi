@@ -14,6 +14,7 @@ import { runEmailCommand } from "./email-cli";
 import { runMessagesCommand } from "./messages";
 import { runConfigCommand } from "./config-view";
 import { runProxyCommand } from "./proxy-cli";
+import { runServerCommand } from "./server-cli";
 import { printHelp } from "./help";
 import { paint, printStatuses } from "./format";
 import {
@@ -192,6 +193,9 @@ async function runCli(argv: string[]): Promise<number> {
   }
   if (command === "proxy") {
     return await runProxyCommand(rest, global.configPath);
+  }
+  if (command === "server") {
+    return runServerCommand(rest, global.configPath);
   }
   const config = load(
     global.configPath,

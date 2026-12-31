@@ -62,6 +62,15 @@ const GROUPS: Array<{ title: string; commands: Row[] }> = [
     ],
   },
   {
+    title: "Server",
+    commands: [
+      [
+        "server render <template>",
+        "Generate self-hosted server configs, systemd unit, client node and env",
+      ],
+    ],
+  },
+  {
     title: "Backup",
     commands: [
       ["backup [create]", "Create an online SQLite snapshot and push to targets"],
@@ -474,6 +483,40 @@ const HELP: Record<string, CommandHelp> = {
       "Read-only engine status: stopped when pid is absent/dead, unhealthy when the API probe fails, running otherwise. Exits non-zero unless every checked engine is running.",
     flags: [["--config PATH", "Select the config file"]],
     examples: ["proxy check", "proxy check singbox"],
+  },
+  server: {
+    usage: "render <shadowsocks|vless-reality|vless-ws-cdn|vmess-ws-cdn> [options]",
+    description:
+      "Generate a self-hosted server bundle directory (server config, systemd unit, Nginx config for CDN templates, BBR sysctl file, phi client node TOML and matching env file). Generates fresh UUID/password/X25519 keys unless deterministic values are not exposed; does not SSH or modify a remote host.",
+    flags: [],
+    examples: [
+      "server render shadowsocks --server-address 203.0.113.10 --output ./ss-server",
+      "server render vless-reality --server-address 203.0.113.10 --domain www.example.com --output ./reality",
+      "server render vless-ws-cdn --domain cdn.example.com --output ./ws-cdn",
+    ],
+  },
+  "server render": {
+    usage:
+      "<shadowsocks|vless-reality|vless-ws-cdn|vmess-ws-cdn> [--server-address HOST] [--domain DOMAIN] [--port N] [--ws-port N] [--ws-path PATH] [--method METHOD] [--name NAME] [--output DIR] [--force] [--quiet]",
+    description:
+      "Render the bundle into DIR (default ./phi-server-<template>). Writes config files for sing-box/xray, a hardened systemd unit, Nginx WebSocket TLS proxy config for CDN templates, sysctl-bbr.conf, phi-client.toml and a 0600 client.env with generated credentials. Refuses to overwrite existing bundle files or non-empty unrelated directories without --force. server-address is required for shadowsocks/vless-reality and defaults to domain for CDN templates; domain is required for vless-reality and CDN templates.",
+    flags: [
+      ["--server-address HOST", "Client-facing server IP/hostname"],
+      ["--domain DOMAIN", "TLS/Reality SNI or CDN hostname"],
+      ["--port N", "Public server port (default 8388 shadowsocks, 443 others)"],
+      ["--ws-port N", "Local Xray WebSocket port for CDN templates (default 10000)"],
+      ["--ws-path PATH", "WebSocket path for CDN templates (default /ws)"],
+      ["--method METHOD", "Shadowsocks cipher (default aes-256-gcm)"],
+      ["--name NAME", "Client node/config section name"],
+      ["-o, --output DIR", "Bundle directory (default ./phi-server-<template>)"],
+      ["--force", "Overwrite existing files or write into a non-empty directory"],
+      ["--quiet", "Suppress file list and next-step summary"],
+    ],
+    examples: [
+      "server render shadowsocks --server-address 203.0.113.10",
+      "server render vless-reality --server-address 203.0.113.10 --domain www.example.com --name vps",
+      "server render vmess-ws-cdn --domain cdn.example.com --ws-path /ws --output ./vmess",
+    ],
   },
   backup: {
     usage:

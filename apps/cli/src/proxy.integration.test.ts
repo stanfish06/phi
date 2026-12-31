@@ -497,6 +497,63 @@ rules:
     }
   }, 20000);
 
+  test("renders self-hosted server bundles and protects existing files", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "phi-server-cli-"));
+    tempDirs.push(dir);
+    const home = path.join(dir, "home");
+    mkdirSync(home, { recursive: true });
+    const env = { HOME: home, NO_COLOR: "1" };
+    const out = path.join(dir, "bundle");
+    const first = await runCli(
+      ["server", "render", "shadowsocks", "--server-address", "203.0.113.10", "--output", out],
+      env,
+    );
+    expect(first.code).toBe(0);
+    expect(first.stdout).toContain("wrote");
+    expect(existsSync(path.join(out, "config.json"))).toBe(true);
+    expect(statSync(path.join(out, "client.env")).mode & 0o777).toBe(0o600);
+    expect(statSync(path.join(out, "phi-client.toml")).mode & 0o777).toBe(0o644);
+    const again = await runCli(
+      ["server", "render", "shadowsocks", "--server-address", "203.0.113.10", "--output", out],
+      env,
+    );
+    expect(again.code).toBe(1);
+    expect(again.stderr).toContain("already contains");
+    const forced = await runCli(
+      [
+        "server",
+        "render",
+        "shadowsocks",
+        "--server-address",
+        "203.0.113.10",
+        "--output",
+        out,
+        "--force",
+        "--quiet",
+      ],
+      env,
+    );
+    expect(forced.code).toBe(0);
+    expect(forced.stdout).toBe("");
+    const missingDomain = await runCli(
+      [
+        "server",
+        "render",
+        "vless-reality",
+        "--server-address",
+        "203.0.113.10",
+        "--output",
+        path.join(dir, "r"),
+      ],
+      env,
+    );
+    expect(missingDomain.code).toBe(1);
+    expect(missingDomain.stderr).toContain("domain");
+    const badTemplate = await runCli(["server", "render", "nope"], env);
+    expect(badTemplate.code).toBe(1);
+    expect(badTemplate.stderr).toContain("unknown server template");
+  });
+
   test("starts an openvpn engine from a provider .ovpn profile", async () => {
     const dir = mkdtempSync(path.join(tmpdir(), "phi-openvpn-"));
     tempDirs.push(dir);
