@@ -6,7 +6,14 @@ import type {
   ProxyRuleSetConfig,
 } from "@phi/shared";
 import { createEngine } from "../engine";
-import { effectiveListen, nodeTls, nodeTransport, outboundTag, requireSecret } from "../render";
+import {
+  effectiveListen,
+  mandatoryTls,
+  nodeTls,
+  nodeTransport,
+  outboundTag,
+  requireSecret,
+} from "../render";
 
 function renderNode(node: ProxyNodeConfig, context: ProxyEngineContext): Record<string, unknown> {
   const base: Record<string, unknown> = {
@@ -79,6 +86,49 @@ function renderNode(node: ProxyNodeConfig, context: ProxyEngineContext): Record<
         password: requireSecret(node.password, `${label}.password`),
         tls,
         ...(transport ? { transport } : {}),
+      };
+    }
+    case "anytls":
+      return {
+        ...base,
+        type: "anytls",
+        password: requireSecret(node.password, `${label}.password`),
+        tls: mandatoryTls(node),
+      };
+    case "hysteria2": {
+      if (node.obfs && node.obfs !== "salamander") {
+        throw new Error(
+          `singbox adapter only supports hysteria2 obfs salamander, got ${node.obfs}`,
+        );
+      }
+      return {
+        ...base,
+        type: "hysteria2",
+        password: requireSecret(node.password, `${label}.password`),
+        ...(node.upMbps !== undefined ? { up_mbps: node.upMbps } : {}),
+        ...(node.downMbps !== undefined ? { down_mbps: node.downMbps } : {}),
+        ...(node.obfs
+          ? {
+              obfs: {
+                type: "salamander",
+                password: requireSecret(node.obfsPassword, `${label}.obfs_password`),
+              },
+            }
+          : {}),
+        tls: mandatoryTls(node),
+      };
+    }
+    case "tuic": {
+      const tls = mandatoryTls(node);
+      if (!node.tls.alpn) tls.alpn = ["h3"];
+      return {
+        ...base,
+        type: "tuic",
+        uuid: requireSecret(node.uuid, `${label}.uuid`),
+        password: requireSecret(node.password, `${label}.password`),
+        congestion_control: node.congestionControl ?? "cubic",
+        udp_relay_mode: node.udpRelayMode ?? "native",
+        tls,
       };
     }
     case "wireguard":

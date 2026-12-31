@@ -86,13 +86,14 @@ function renderRuleProvider(ruleSet: ProxyRuleSetConfig): Record<string, unknown
 function clashTls(
   node: ProxyNodeConfig,
   serverNameKey: "servername" | "sni",
+  includeTlsBoolean = true,
 ): Record<string, unknown> {
   if (!node.tls.enabled && !node.tls.insecure && !node.tls.reality) {
-    return { tls: false };
+    return includeTlsBoolean ? { tls: false } : {};
   }
   const fingerprint = effectiveFingerprint(node);
   return {
-    tls: true,
+    ...(includeTlsBoolean ? { tls: true } : {}),
     [serverNameKey]: node.tls.serverName ?? node.server,
     "skip-cert-verify": node.tls.insecure,
     ...(node.tls.alpn ? { alpn: node.tls.alpn } : {}),
@@ -222,6 +223,41 @@ function renderNode(node: ProxyNodeConfig): Record<string, unknown> {
         password: requireSecret(node.password, `${label}.password`),
         ...clashTls(node, "sni"),
         ...(node.transport.type === "tcp" ? {} : clashTransport(node)),
+      };
+    }
+    case "anytls":
+      return {
+        ...base,
+        type: "anytls",
+        password: requireSecret(node.password, `${label}.password`),
+        ...clashTls(node, "sni", false),
+      };
+    case "hysteria2":
+      return {
+        ...base,
+        type: "hysteria2",
+        password: requireSecret(node.password, `${label}.password`),
+        ...(node.upMbps !== undefined ? { up: `${node.upMbps} Mbps` } : {}),
+        ...(node.downMbps !== undefined ? { down: `${node.downMbps} Mbps` } : {}),
+        ...(node.obfs
+          ? {
+              obfs: node.obfs,
+              "obfs-password": requireSecret(node.obfsPassword, `${label}.obfs_password`),
+            }
+          : {}),
+        ...clashTls(node, "sni", false),
+      };
+    case "tuic": {
+      const tls = clashTls(node, "sni", false);
+      if (!node.tls.alpn) tls.alpn = ["h3"];
+      return {
+        ...base,
+        type: "tuic",
+        uuid: requireSecret(node.uuid, `${label}.uuid`),
+        password: requireSecret(node.password, `${label}.password`),
+        "congestion-controller": node.congestionControl ?? "cubic",
+        "udp-relay-mode": node.udpRelayMode ?? "native",
+        ...tls,
       };
     }
     case "wireguard": {

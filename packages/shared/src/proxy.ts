@@ -8,6 +8,9 @@ export type ProxyNodeType =
   | "vmess"
   | "vless"
   | "trojan"
+  | "anytls"
+  | "hysteria2"
+  | "tuic"
   | "wireguard";
 export type ProxyGroupType = "select" | "url-test" | "fallback";
 export type ProxyRuleType =
@@ -73,6 +76,12 @@ export interface ProxyNodeConfig {
   plugin?: string;
   pluginOpts?: string;
   dialer?: string;
+  upMbps?: number;
+  downMbps?: number;
+  obfs?: string;
+  obfsPassword?: string;
+  congestionControl?: "cubic" | "new_reno" | "bbr";
+  udpRelayMode?: "native" | "quic";
   privateKey?: string;
   peerPublicKey?: string;
   preSharedKey?: string;

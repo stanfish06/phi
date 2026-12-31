@@ -828,6 +828,117 @@ describe("proxy adapters", () => {
     expect(() => daeEngine.renderConfig(context("dae", daeModel))).toThrow("[proxy.dns]");
   });
 
+  test("renders AnyTLS, Hysteria2 and TUIC nodes in sing-box/clash and rejects them in xray/dae", () => {
+    const model: ProxyConfig = {
+      ...buildModel(),
+      groups: [],
+      final: "anytls",
+      nodes: [
+        node({
+          name: "anytls",
+          type: "anytls",
+          password: "any-pass",
+          tls: {
+            enabled: true,
+            serverName: "anytls.example.com",
+            insecure: false,
+            alpn: ["h2"],
+            fingerprint: "chrome",
+          },
+        }),
+        node({
+          name: "hy2",
+          type: "hysteria2",
+          password: "hy2-pass",
+          upMbps: 30,
+          downMbps: 200,
+          obfs: "salamander",
+          obfsPassword: "obfs-pass",
+          tls: { enabled: true, serverName: "hy2.example.com", insecure: true },
+        }),
+        node({
+          name: "tuic",
+          type: "tuic",
+          uuid: "tuic-uuid",
+          password: "tuic-pass",
+          congestionControl: "bbr",
+          udpRelayMode: "quic",
+          tls: { enabled: true, serverName: "tuic.example.com", insecure: false },
+        }),
+      ],
+    };
+    const singbox = JSON.parse(singboxEngine.renderConfig(context("singbox", model))) as {
+      outbounds: Array<Record<string, unknown>>;
+    };
+    expect(singbox.outbounds.find((item) => item.tag === "anytls")).toMatchObject({
+      type: "anytls",
+      password: "any-pass",
+      tls: {
+        enabled: true,
+        server_name: "anytls.example.com",
+        alpn: ["h2"],
+        utls: { enabled: true, fingerprint: "chrome" },
+      },
+    });
+    expect(singbox.outbounds.find((item) => item.tag === "hy2")).toMatchObject({
+      type: "hysteria2",
+      password: "hy2-pass",
+      up_mbps: 30,
+      down_mbps: 200,
+      obfs: { type: "salamander", password: "obfs-pass" },
+      tls: { enabled: true, server_name: "hy2.example.com", insecure: true },
+    });
+    expect(singbox.outbounds.find((item) => item.tag === "tuic")).toMatchObject({
+      type: "tuic",
+      uuid: "tuic-uuid",
+      password: "tuic-pass",
+      congestion_control: "bbr",
+      udp_relay_mode: "quic",
+      tls: { enabled: true, server_name: "tuic.example.com", alpn: ["h3"] },
+    });
+    const gecko: ProxyConfig = {
+      ...model,
+      nodes: [
+        node({
+          name: "hy2",
+          type: "hysteria2",
+          password: "p",
+          obfs: "gecko",
+          obfsPassword: "o",
+          tls: { enabled: true, insecure: false },
+        }),
+      ],
+      final: "hy2",
+    };
+    expect(() => singboxEngine.renderConfig(context("singbox", gecko))).toThrow("salamander");
+
+    const clash = clashEngine.renderConfig(context("clash", model));
+    expect(clash).toContain('type: "anytls"');
+    expect(clash).toContain('password: "any-pass"');
+    expect(clash).toContain('client-fingerprint: "chrome"');
+    expect(clash).toContain('type: "hysteria2"');
+    expect(clash).toContain('up: "30 Mbps"');
+    expect(clash).toContain('down: "200 Mbps"');
+    expect(clash).toContain('obfs: "salamander"');
+    expect(clash).toContain('obfs-password: "obfs-pass"');
+    expect(clash).toContain('type: "tuic"');
+    expect(clash).toContain('congestion-controller: "bbr"');
+    expect(clash).toContain('udp-relay-mode: "quic"');
+    expect(clash).toContain('alpn: ["h3"]');
+    expect(clash).not.toContain('tls: true, sni: "anytls.example.com"');
+
+    for (const subset of [
+      { ...model, nodes: [model.nodes[0] as ProxyNodeConfig], final: "anytls" },
+      { ...model, nodes: [model.nodes[1] as ProxyNodeConfig], final: "hy2" },
+      { ...model, nodes: [model.nodes[2] as ProxyNodeConfig], final: "tuic" },
+    ]) {
+      expect(() => xrayEngine.renderConfig(context("xray", subset))).toThrow("does not support");
+      expect(() =>
+        daeEngine.renderConfig(context("dae", { ...subset, inbound: undefined })),
+      ).toThrow("does not support");
+    }
+  });
+
   test("dae renders nodes/groups/routing and rejects local inbounds", () => {
     const withInbound = buildModel({
       inbound: { listen: "127.0.0.1", mixedPort: 2080, allowLan: false, tun: false },

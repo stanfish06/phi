@@ -32,6 +32,9 @@ describe("proxy subscription parsing", () => {
       "trojan://tpass@trojan.example.com:443?type=ws&path=%2Ft&host=front.example.com&sni=trojan.example.com#Trojan",
       `socks://${b64("user:pass")}@socks.example.com:1080#Socks`,
       "wireguard://priv-key@wg.example.com:51820?publicKey=peer-key&address=10.0.0.2%2F32&address=fd00%3A%3A2%2F128&mtu=1420&reserved=1%2C2%2C3#WG",
+      "anytls://atpass@anytls.example.com:443?sni=anytls.example.com&alpn=h2&insecure=1#AnyTLS",
+      "hysteria2://hy2pass@hy2.example.com:8443?sni=hy2.example.com&obfs=salamander&obfs-password=opass&upmbps=30&downmbps=200#HY2",
+      "tuic://tuic-uuid:tuic-pass@tuic.example.com:8443?sni=tuic.example.com&alpn=h3&congestion_control=bbr&udp_relay_mode=quic#TUIC",
     ];
     const result = parseProxySubscription(uris.join("\n"));
     expect(result.format).toBe("uri-list");
@@ -43,6 +46,9 @@ describe("proxy subscription parsing", () => {
       "Trojan",
       "Socks",
       "WG",
+      "AnyTLS",
+      "HY2",
+      "TUIC",
     ]);
     expect(result.nodes[0]).toMatchObject({
       type: "shadowsocks",
@@ -90,6 +96,33 @@ describe("proxy subscription parsing", () => {
       reserved: [1, 2, 3],
     });
 
+    expect(result.nodes[6]).toMatchObject({
+      type: "anytls",
+      password: "atpass",
+      tls: {
+        enabled: true,
+        insecure: true,
+        serverName: "anytls.example.com",
+        alpn: ["h2"],
+      },
+    });
+    expect(result.nodes[7]).toMatchObject({
+      type: "hysteria2",
+      password: "hy2pass",
+      upMbps: 30,
+      downMbps: 200,
+      obfs: "salamander",
+      obfsPassword: "opass",
+      tls: { enabled: true, serverName: "hy2.example.com" },
+    });
+    expect(result.nodes[8]).toMatchObject({
+      type: "tuic",
+      uuid: "tuic-uuid",
+      password: "tuic-pass",
+      congestionControl: "bbr",
+      udpRelayMode: "quic",
+      tls: { enabled: true, serverName: "tuic.example.com", alpn: ["h3"] },
+    });
     const encoded = b64(uris.slice(0, 2).join("\n"));
     const wrapped = encoded.match(/.{1,64}/g)?.join("\n") ?? encoded;
     const decoded = parseProxySubscription(wrapped);
@@ -143,9 +176,38 @@ proxies:
     ipv6: fd00::2
     mtu: 1420
     reserved: [1, 2, 3]
+  - name: AnyTLS
+    type: anytls
+    server: anytls.example.com
+    port: 443
+    password: anytls-pass
+    sni: anytls.example.com
+    skip-cert-verify: true
+    client-fingerprint: chrome
+    alpn: [h2]
   - name: HY2
     type: hysteria2
-    server: hy.example.com
+    server: hy2.example.com
+    port: 8443
+    password: hy2-pass
+    up: "30 Mbps"
+    down: 200
+    obfs: salamander
+    obfs-password: obfs-pass
+    sni: hy2.example.com
+  - name: TUIC
+    type: tuic
+    server: tuic.example.com
+    port: 8443
+    uuid: tuic-uuid
+    password: tuic-pass
+    congestion-controller: bbr
+    udp-relay-mode: quic
+    sni: tuic.example.com
+    alpn: [h3]
+  - name: Unsupported
+    type: ssr
+    server: ssr.example.com
     port: 443
     password: p
 proxy-groups:
@@ -173,7 +235,14 @@ rules:
 `;
     const result = parseProxySubscription(yaml);
     expect(result.format).toBe("clash");
-    expect(result.nodes.map((node) => node.name)).toEqual(["SS", "VLESS", "WG"]);
+    expect(result.nodes.map((node) => node.name)).toEqual([
+      "SS",
+      "VLESS",
+      "WG",
+      "AnyTLS",
+      "HY2",
+      "TUIC",
+    ]);
     expect(result.nodes[0]).toMatchObject({
       type: "shadowsocks",
       plugin: "obfs-local",
@@ -195,6 +264,34 @@ rules:
       type: "wireguard",
       addresses: ["10.0.0.2/32", "fd00::2/128"],
       reserved: [1, 2, 3],
+    });
+    expect(result.nodes[3]).toMatchObject({
+      type: "anytls",
+      password: "anytls-pass",
+      tls: {
+        enabled: true,
+        serverName: "anytls.example.com",
+        insecure: true,
+        fingerprint: "chrome",
+        alpn: ["h2"],
+      },
+    });
+    expect(result.nodes[4]).toMatchObject({
+      type: "hysteria2",
+      password: "hy2-pass",
+      upMbps: 30,
+      downMbps: 200,
+      obfs: "salamander",
+      obfsPassword: "obfs-pass",
+      tls: { enabled: true, serverName: "hy2.example.com" },
+    });
+    expect(result.nodes[5]).toMatchObject({
+      type: "tuic",
+      uuid: "tuic-uuid",
+      password: "tuic-pass",
+      congestionControl: "bbr",
+      udpRelayMode: "quic",
+      tls: { enabled: true, serverName: "tuic.example.com", alpn: ["h3"] },
     });
     expect(result.groups).toEqual([
       {
@@ -218,7 +315,7 @@ rules:
       { type: "process_path", values: ["/usr/bin/curl"], outbound: "Proxy" },
     ]);
     expect(result.warnings.join("\n")).toContain("proxy-providers");
-    expect(result.warnings.join("\n")).toContain("hysteria2");
+    expect(result.warnings.join("\n")).toContain("ssr");
     expect(result.warnings.join("\n")).toContain("ignored field(s) udp");
     expect(result.warnings.join("\n")).toContain("load-balance");
     expect(result.warnings.join("\n")).toContain("Missing");
@@ -229,9 +326,7 @@ rules:
   test("rejects invalid or unsupported subscriptions", () => {
     expect(() => parseProxySubscription("")).toThrow("empty");
     expect(() => parseProxySubscription("not a subscription")).toThrow("unrecognized");
-    expect(() => parseProxySubscription("hysteria2://pass@example.com:443#H")).toThrow(
-      "no supported proxy nodes",
-    );
+    expect(() => parseProxySubscription("ssr://abc")).toThrow("no supported proxy nodes");
     expect(() =>
       parseProxySubscription("vless://uuid@example.com:443?security=reality&sni=x#R"),
     ).toThrow("pbk");

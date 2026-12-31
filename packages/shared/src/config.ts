@@ -113,7 +113,18 @@ const ProxyTransportSchema = Schema.Struct({
 });
 
 const ProxyNodeSchema = Schema.Struct({
-  type: Schema.Literals(["socks", "http", "shadowsocks", "vmess", "vless", "trojan", "wireguard"]),
+  type: Schema.Literals([
+    "socks",
+    "http",
+    "shadowsocks",
+    "vmess",
+    "vless",
+    "trojan",
+    "anytls",
+    "hysteria2",
+    "tuic",
+    "wireguard",
+  ]),
   server: Schema.String,
   port: Schema.Number,
   username: Schema.optional(Schema.String),
@@ -134,6 +145,13 @@ const ProxyNodeSchema = Schema.Struct({
   plugin: Schema.optional(Schema.String),
   plugin_opts: Schema.optional(Schema.String),
   dialer: Schema.optional(Schema.String),
+  up_mbps: Schema.optional(Schema.Number),
+  down_mbps: Schema.optional(Schema.Number),
+  obfs: Schema.optional(Schema.String),
+  obfs_password_env: Schema.optional(Schema.String),
+  obfs_password_file: Schema.optional(Schema.String),
+  congestion_control: Schema.optional(Schema.Literals(["cubic", "new_reno", "bbr"])),
+  udp_relay_mode: Schema.optional(Schema.Literals(["native", "quic"])),
   private_key_env: Schema.optional(Schema.String),
   private_key_file: Schema.optional(Schema.String),
   peer_public_key_env: Schema.optional(Schema.String),
@@ -740,9 +758,18 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
     if (!Number.isInteger(node.port) || node.port < 1 || node.port > 65535) {
       throw new Error(`${label}.port must be an integer between 1 and 65535`);
     }
-    const requiresPassword = type === "shadowsocks" || type === "trojan";
-    const requiresUuid = type === "vmess" || type === "vless";
+    const requiresPassword =
+      type === "shadowsocks" ||
+      type === "trojan" ||
+      type === "anytls" ||
+      type === "hysteria2" ||
+      type === "tuic";
+    const requiresUuid = type === "vmess" || type === "vless" || type === "tuic";
+    const usesVmessFields = type === "vmess" || type === "vless";
     const supportsTransport = type === "vmess" || type === "vless" || type === "trojan";
+    const supportsTls =
+      supportsTransport || type === "anytls" || type === "hysteria2" || type === "tuic";
+    const quicTls = type === "hysteria2" || type === "tuic";
     const wireguardOnlyField =
       node.username ||
       node.password_env ||
@@ -760,7 +787,15 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
       node.skip_cert_verify !== undefined ||
       node.transport !== undefined ||
       node.plugin !== undefined ||
-      node.plugin_opts !== undefined;
+      node.plugin_opts !== undefined ||
+      node.dialer !== undefined ||
+      node.up_mbps !== undefined ||
+      node.down_mbps !== undefined ||
+      node.obfs !== undefined ||
+      node.obfs_password_env !== undefined ||
+      node.obfs_password_file !== undefined ||
+      node.congestion_control !== undefined ||
+      node.udp_relay_mode !== undefined;
     if (type === "wireguard" && wireguardOnlyField) {
       throw new Error(
         `${label}: wireguard only supports server/port, keys, addresses, mtu and reserved`,
@@ -783,13 +818,16 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
     }
     if (node.uuid_env || node.uuid_file) {
       if (!requiresUuid) {
-        throw new Error(`${label}.uuid is only valid for vmess/vless`);
+        throw new Error(`${label}.uuid is only valid for vmess/vless/tuic`);
       }
     }
     if (
       (node.method || node.password_env || node.password_file) &&
       type !== "shadowsocks" &&
       type !== "trojan" &&
+      type !== "anytls" &&
+      type !== "hysteria2" &&
+      type !== "tuic" &&
       type !== "socks" &&
       type !== "http"
     ) {
@@ -801,7 +839,7 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
     if (type === "shadowsocks" && !node.method?.trim()) {
       throw new Error(`${label}.method is required for shadowsocks`);
     }
-    if ((node.alter_id !== undefined || node.security || node.flow) && !requiresUuid) {
+    if ((node.alter_id !== undefined || node.security || node.flow) && !usesVmessFields) {
       throw new Error(`${label}: alter_id/security/flow are only valid for vmess/vless`);
     }
     if (node.flow && type !== "vless") {
@@ -815,6 +853,41 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
     }
     if (node.plugin_opts !== undefined && node.plugin === undefined) {
       throw new Error(`${label}.plugin_opts requires plugin`);
+    }
+    const hysteriaOnlyFields =
+      node.up_mbps !== undefined ||
+      node.down_mbps !== undefined ||
+      node.obfs !== undefined ||
+      node.obfs_password_env !== undefined ||
+      node.obfs_password_file !== undefined;
+    if (hysteriaOnlyFields && type !== "hysteria2") {
+      throw new Error(`${label}: up_mbps/down_mbps/obfs fields are only valid for hysteria2`);
+    }
+    if (
+      (node.congestion_control !== undefined || node.udp_relay_mode !== undefined) &&
+      type !== "tuic"
+    ) {
+      throw new Error(`${label}: congestion_control/udp_relay_mode are only valid for tuic`);
+    }
+    for (const [key, value] of [
+      ["up_mbps", node.up_mbps],
+      ["down_mbps", node.down_mbps],
+    ] as const) {
+      if (value !== undefined && (!Number.isFinite(value) || value <= 0)) {
+        throw new Error(`${label}.${key} must be a positive number`);
+      }
+    }
+    if (node.obfs_password_env && node.obfs_password_file) {
+      throw new Error(`${label}: set only one of obfs_password_env and obfs_password_file`);
+    }
+    if (node.obfs !== undefined && !node.obfs.trim()) {
+      throw new Error(`${label}.obfs must not be empty`);
+    }
+    if (node.obfs !== undefined && !node.obfs_password_env && !node.obfs_password_file) {
+      throw new Error(`${label}.obfs requires obfs_password_env or obfs_password_file`);
+    }
+    if ((node.obfs_password_env || node.obfs_password_file) && !node.obfs) {
+      throw new Error(`${label}: obfs_password requires obfs`);
     }
     if (node.plugin !== undefined && !node.plugin.trim()) {
       throw new Error(`${label}.plugin must not be empty`);
@@ -898,10 +971,12 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
     }
 
     if (
-      !supportsTransport &&
+      !supportsTls &&
       (node.tls !== undefined || node.sni !== undefined || node.skip_cert_verify !== undefined)
     ) {
-      throw new Error(`${label}: tls fields are only valid for vmess/vless/trojan`);
+      throw new Error(
+        `${label}: tls fields are only valid for vmess/vless/trojan/anytls/hysteria2/tuic`,
+      );
     }
     const rawTls = node.tls;
     let tlsEnabled = false;
@@ -947,7 +1022,15 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
     if (reality && type !== "vless") {
       throw new Error(`${label}.tls.reality is only valid for vless`);
     }
-    if (type === "trojan") tlsEnabled = true;
+    if (quicTls && tlsFingerprint) {
+      throw new Error(`${label}.tls.fingerprint is not supported for ${type}`);
+    }
+    if (type === "trojan" || type === "anytls" || type === "hysteria2" || type === "tuic") {
+      if (rawTls === false || (typeof rawTls === "object" && rawTls.enabled === false)) {
+        throw new Error(`${label}.tls must be enabled for ${type}`);
+      }
+      tlsEnabled = true;
+    }
     if (!tlsEnabled && (tlsAlpn || tlsFingerprint || reality)) {
       throw new Error(`${label}.tls: alpn/fingerprint/reality require tls enabled`);
     }
@@ -985,6 +1068,12 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
       node.pre_shared_key_file,
       false,
     );
+    const obfsPassword = resolveProxySecret(
+      `${label}.obfs_password`,
+      node.obfs_password_env,
+      node.obfs_password_file,
+      false,
+    );
     const addresses = (node.addresses ?? []).map((value) => value.trim()).filter(Boolean);
     if (type === "wireguard" && addresses.length === 0) {
       throw new Error(`${label}.addresses must contain at least one CIDR for wireguard`);
@@ -1019,6 +1108,12 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
       ...(node.plugin ? { plugin: node.plugin.trim() } : {}),
       ...(node.plugin_opts?.trim() ? { pluginOpts: node.plugin_opts.trim() } : {}),
       ...(dialer ? { dialer } : {}),
+      ...(node.up_mbps !== undefined ? { upMbps: node.up_mbps } : {}),
+      ...(node.down_mbps !== undefined ? { downMbps: node.down_mbps } : {}),
+      ...(node.obfs ? { obfs: node.obfs.trim().toLowerCase() } : {}),
+      ...(obfsPassword ? { obfsPassword } : {}),
+      ...(node.congestion_control ? { congestionControl: node.congestion_control } : {}),
+      ...(node.udp_relay_mode ? { udpRelayMode: node.udp_relay_mode } : {}),
       privateKey,
       peerPublicKey,
       preSharedKey,

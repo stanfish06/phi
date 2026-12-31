@@ -1073,6 +1073,151 @@ servers = []
     );
   });
 
+  test("parses AnyTLS, Hysteria2 and TUIC nodes with validation", () => {
+    const dir = tempDir();
+    const configPath = path.join(dir, "phi.toml");
+    writeFileSync(
+      path.join(dir, ".env"),
+      "ANY_PASS=any-pass\nHY2_PASS=hy2-pass\nOBFS_PASS=obfs-pass\nTUIC_UUID=tuic-uuid\nTUIC_PASS=tuic-pass\n",
+    );
+    writeFileSync(
+      configPath,
+      `
+[proxy.nodes.anytls]
+type = "anytls"
+server = "anytls.example.com"
+port = 443
+password_env = "ANY_PASS"
+tls = { server_name = "anytls.example.com", alpn = ["h2"], fingerprint = "chrome" }
+
+[proxy.nodes.hy2]
+type = "hysteria2"
+server = "hy2.example.com"
+port = 8443
+password_env = "HY2_PASS"
+up_mbps = 30
+down_mbps = 200
+obfs = "salamander"
+obfs_password_env = "OBFS_PASS"
+tls = { server_name = "hy2.example.com", insecure = true }
+
+[proxy.nodes.tuic]
+type = "tuic"
+server = "tuic.example.com"
+port = 8443
+uuid_env = "TUIC_UUID"
+password_env = "TUIC_PASS"
+congestion_control = "bbr"
+udp_relay_mode = "quic"
+tls = { server_name = "tuic.example.com", alpn = ["h3"] }
+`,
+    );
+    const config = loadConfig({ configPath, resolveSecrets: "proxy", env: { HOME: dir } });
+    expect(config.proxy.nodes[0]).toMatchObject({
+      type: "anytls",
+      password: "any-pass",
+      tls: {
+        enabled: true,
+        serverName: "anytls.example.com",
+        alpn: ["h2"],
+        fingerprint: "chrome",
+      },
+    });
+    expect(config.proxy.nodes[1]).toMatchObject({
+      type: "hysteria2",
+      password: "hy2-pass",
+      upMbps: 30,
+      downMbps: 200,
+      obfs: "salamander",
+      obfsPassword: "obfs-pass",
+      tls: { enabled: true, serverName: "hy2.example.com", insecure: true },
+    });
+    expect(config.proxy.nodes[2]).toMatchObject({
+      type: "tuic",
+      uuid: "tuic-uuid",
+      password: "tuic-pass",
+      congestionControl: "bbr",
+      udpRelayMode: "quic",
+      tls: { enabled: true, serverName: "tuic.example.com", alpn: ["h3"] },
+    });
+
+    writeFileSync(
+      configPath,
+      `
+[proxy.nodes.hy2]
+type = "hysteria2"
+server = "hy.example.com"
+port = 443
+password_env = "HY2_PASS"
+obfs = "salamander"
+`,
+    );
+    expect(() => loadConfig({ configPath, resolveSecrets: "proxy", env: { HOME: dir } })).toThrow(
+      "obfs_password_env",
+    );
+
+    writeFileSync(
+      configPath,
+      `
+[proxy.nodes.hy2]
+type = "hysteria2"
+server = "hy.example.com"
+port = 443
+password_env = "HY2_PASS"
+obfs = "salamander"
+obfs_password_env = "OBFS_PASS"
+tls = { fingerprint = "chrome" }
+`,
+    );
+    expect(() => loadConfig({ configPath, resolveSecrets: "proxy", env: { HOME: dir } })).toThrow(
+      "fingerprint is not supported",
+    );
+
+    writeFileSync(
+      configPath,
+      `
+[proxy.nodes.tuic]
+type = "tuic"
+server = "tuic.example.com"
+port = 8443
+password_env = "TUIC_PASS"
+`,
+    );
+    expect(() => loadConfig({ configPath, resolveSecrets: "proxy", env: { HOME: dir } })).toThrow(
+      "uuid_env or proxy.nodes.tuic.uuid_file",
+    );
+
+    writeFileSync(
+      configPath,
+      `
+[proxy.nodes.anytls]
+type = "anytls"
+server = "anytls.example.com"
+port = 443
+password_env = "ANY_PASS"
+tls = false
+`,
+    );
+    expect(() => loadConfig({ configPath, resolveSecrets: "proxy", env: { HOME: dir } })).toThrow(
+      "tls must be enabled",
+    );
+
+    writeFileSync(
+      configPath,
+      `
+[proxy.nodes.anytls]
+type = "anytls"
+server = "anytls.example.com"
+port = 443
+password_env = "ANY_PASS"
+up_mbps = 10
+`,
+    );
+    expect(() => loadConfig({ configPath, resolveSecrets: "proxy", env: { HOME: dir } })).toThrow(
+      "only valid for hysteria2",
+    );
+  });
+
   test("parses wireguard nodes and openvpn profile engine", () => {
     const dir = tempDir();
     const profile = path.join(dir, "provider.ovpn");

@@ -176,6 +176,10 @@ function renderOutboundBody(node: ProxyNodeConfig): Record<string, unknown> {
         ...(stream ? { streamSettings: stream } : {}),
       };
     }
+    case "anytls":
+    case "hysteria2":
+    case "tuic":
+      throw new Error(`xray adapter does not support ${node.type} nodes for ${node.name}`);
     case "wireguard":
       return {
         tag: node.name,

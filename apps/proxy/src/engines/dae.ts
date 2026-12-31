@@ -32,6 +32,9 @@ function renderNode(node: ProxyNodeConfig): string {
   if (node.dialer) {
     throw new Error(`dae adapter does not support proxy chains for ${node.name}`);
   }
+  if (node.type === "anytls" || node.type === "hysteria2" || node.type === "tuic") {
+    throw new Error(`dae adapter does not support ${node.type} nodes for ${node.name}`);
+  }
   const lines: string[] = ["node {", `    tag: ${quote(node.name)}`];
   const typeMap: Record<ProxyNodeConfig["type"], string> = {
     socks: "socks5",
@@ -40,6 +43,9 @@ function renderNode(node: ProxyNodeConfig): string {
     vmess: "vmess",
     vless: "vless",
     trojan: "trojan",
+    anytls: "anytls",
+    hysteria2: "hysteria2",
+    tuic: "tuic",
     wireguard: "wg",
   };
   lines.push(`    type: ${quote(typeMap[node.type])}`);

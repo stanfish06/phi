@@ -74,7 +74,7 @@ token_env = "PHI_GB_TOKEN"
 # mixed_port = 2080
 #
 # [proxy.nodes.example]
-# type = "shadowsocks" # socks, http, shadowsocks, vmess, vless, trojan, wireguard
+# type = "shadowsocks" # socks, http, shadowsocks, vmess, vless, trojan, anytls, hysteria2, tuic, wireguard
 # server = "proxy.example.com"
 # port = 8388
 # method = "aes-256-gcm"
@@ -90,6 +90,24 @@ token_env = "PHI_GB_TOKEN"
 # flow = "xtls-rprx-vision"
 # tls = { enabled = true, server_name = "cdn.example.com", fingerprint = "chrome", reality = { public_key = "...", short_id = "..." } }
 # transport = { type = "ws", path = "/ws", host = "cdn.example.com" }
+#
+# [proxy.nodes.anytls]
+# type = "anytls"
+# server = "anytls.example.com"
+# port = 443
+# password_env = "PHI_ANYTLS_PASSWORD"
+# tls = { server_name = "anytls.example.com", alpn = ["h2"], fingerprint = "chrome" }
+#
+# [proxy.nodes.hy2]
+# type = "hysteria2"
+# server = "hy2.example.com"
+# port = 8443
+# password_env = "PHI_HY2_PASSWORD"
+# up_mbps = 30
+# down_mbps = 200
+# obfs = "salamander"
+# obfs_password_env = "PHI_HY2_OBFS_PASSWORD"
+# tls = { server_name = "hy2.example.com", insecure = false }
 #
 # [proxy.nodes.wg]
 # type = "wireguard"

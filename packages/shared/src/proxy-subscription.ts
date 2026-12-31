@@ -75,9 +75,18 @@ export function readSubscriptionSnapshot(
     if (
       !isRecord(node) ||
       typeof node.name !== "string" ||
-      !["socks", "http", "shadowsocks", "vmess", "vless", "trojan", "wireguard"].includes(
-        String(node.type),
-      ) ||
+      ![
+        "socks",
+        "http",
+        "shadowsocks",
+        "vmess",
+        "vless",
+        "trojan",
+        "anytls",
+        "hysteria2",
+        "tuic",
+        "wireguard",
+      ].includes(String(node.type)) ||
       typeof node.server !== "string" ||
       !Number.isInteger(node.port) ||
       !isRecord(node.transport) ||
@@ -279,6 +288,9 @@ function parseClashProxy(raw: unknown, warnings: string[]): ProxyNodeConfig | nu
     socks: "socks",
     socks5: "socks",
     http: "http",
+    anytls: "anytls",
+    hysteria2: "hysteria2",
+    tuic: "tuic",
     wireguard: "wireguard",
   };
   const type = typeMap[rawType];
@@ -305,6 +317,12 @@ function parseClashProxy(raw: unknown, warnings: string[]): ProxyNodeConfig | nu
   let alterId = 0;
   let security = "auto";
   let flow: string | undefined;
+  let upMbps: number | undefined;
+  let downMbps: number | undefined;
+  let obfs: string | undefined;
+  let obfsPassword: string | undefined;
+  let congestionControl: "cubic" | "new_reno" | "bbr" | undefined;
+  let udpRelayMode: "native" | "quic" | undefined;
   let privateKey: string | undefined;
   let peerPublicKey: string | undefined;
   let preSharedKey: string | undefined;
@@ -412,6 +430,88 @@ function parseClashProxy(raw: unknown, warnings: string[]): ProxyNodeConfig | nu
     if (alpn) tls.alpn = alpn;
     if (fingerprint) tls.fingerprint = fingerprint;
     transport = parseClashTransport(rawName, take, consumed, warnings);
+  } else if (type === "anytls") {
+    password = asString(take("password"));
+    if (!password) throw new Error(`proxy ${rawName} is missing password`);
+    const serverName = asString(take("sni"))?.trim() || asString(take("servername"))?.trim();
+    consumed.add("servername");
+    const insecure = parseBool(take("skip-cert-verify")) ?? false;
+    const alpn = splitAlpn(take("alpn"));
+    const fingerprint =
+      asString(take("client-fingerprint"))?.trim()?.toLowerCase() ||
+      asString(take("fingerprint"))?.trim()?.toLowerCase() ||
+      undefined;
+    consumed.add("fingerprint");
+    tls.enabled = true;
+    tls.insecure = insecure;
+    if (serverName) tls.serverName = serverName;
+    if (alpn) tls.alpn = alpn;
+    if (fingerprint) tls.fingerprint = fingerprint;
+  } else if (type === "hysteria2") {
+    password = asString(take("password"));
+    if (!password) throw new Error(`proxy ${rawName} is missing password`);
+    const parseRate = (key: string): number | undefined => {
+      const value = take(key);
+      if (value === undefined) return undefined;
+      if (typeof value === "number" && Number.isFinite(value) && value > 0) return value;
+      if (typeof value === "string") {
+        const match = /^(\d+(?:\.\d+)?)\s*(?:mbps)?$/i.exec(value.trim());
+        if (match) return Number(match[1]);
+      }
+      throw new Error(`proxy ${rawName} has invalid ${key}`);
+    };
+    upMbps = parseRate("up");
+    downMbps = parseRate("down");
+    const obfsRaw = asString(take("obfs"))?.trim().toLowerCase() || undefined;
+    const obfsPasswordRaw = asString(take("obfs-password")) || undefined;
+    if (obfsRaw && !obfsPasswordRaw) {
+      throw new Error(`proxy ${rawName} obfs requires obfs-password`);
+    }
+    if (!obfsRaw && obfsPasswordRaw) {
+      throw new Error(`proxy ${rawName} obfs-password requires obfs`);
+    }
+    if (obfsRaw && obfsRaw !== "salamander" && obfsRaw !== "gecko") {
+      throw new Error(`proxy ${rawName} has unsupported obfs ${obfsRaw}`);
+    }
+    obfs = obfsRaw;
+    obfsPassword = obfsPasswordRaw;
+    const serverName = asString(take("sni"))?.trim() || asString(take("servername"))?.trim();
+    consumed.add("servername");
+    const insecure = parseBool(take("skip-cert-verify")) ?? false;
+    const alpn = splitAlpn(take("alpn"));
+    tls.enabled = true;
+    tls.insecure = insecure;
+    if (serverName) tls.serverName = serverName;
+    if (alpn) tls.alpn = alpn;
+  } else if (type === "tuic") {
+    const token = asString(take("token"))?.trim();
+    uuid = asString(take("uuid"))?.trim();
+    password = asString(take("password")) || undefined;
+    if (token) throw new Error(`proxy ${rawName} uses unsupported TUIC v4 token auth`);
+    if (!uuid) throw new Error(`proxy ${rawName} is missing uuid`);
+    if (!password) throw new Error(`proxy ${rawName} is missing password`);
+    const congestion = asString(take("congestion-controller"))?.trim().toLowerCase();
+    if (congestion) {
+      if (!["cubic", "new_reno", "bbr"].includes(congestion)) {
+        throw new Error(`proxy ${rawName} has unsupported congestion-controller ${congestion}`);
+      }
+      congestionControl = congestion as "cubic" | "new_reno" | "bbr";
+    }
+    const relayMode = asString(take("udp-relay-mode"))?.trim().toLowerCase();
+    if (relayMode) {
+      if (relayMode !== "native" && relayMode !== "quic") {
+        throw new Error(`proxy ${rawName} has unsupported udp-relay-mode ${relayMode}`);
+      }
+      udpRelayMode = relayMode;
+    }
+    const serverName = asString(take("sni"))?.trim() || asString(take("servername"))?.trim();
+    consumed.add("servername");
+    const insecure = parseBool(take("skip-cert-verify")) ?? false;
+    const alpn = splitAlpn(take("alpn"));
+    tls.enabled = true;
+    tls.insecure = insecure;
+    if (serverName) tls.serverName = serverName;
+    if (alpn) tls.alpn = alpn;
   } else if (type === "socks" || type === "http") {
     username = asString(take("username"))?.trim() || undefined;
     password = asString(take("password")) || undefined;
@@ -482,6 +582,12 @@ function parseClashProxy(raw: unknown, warnings: string[]): ProxyNodeConfig | nu
     ...(plugin ? { plugin } : {}),
     ...(pluginOpts ? { pluginOpts } : {}),
     ...(dialer ? { dialer } : {}),
+    ...(upMbps !== undefined ? { upMbps } : {}),
+    ...(downMbps !== undefined ? { downMbps } : {}),
+    ...(obfs ? { obfs } : {}),
+    ...(obfsPassword ? { obfsPassword } : {}),
+    ...(congestionControl ? { congestionControl } : {}),
+    ...(udpRelayMode ? { udpRelayMode } : {}),
     privateKey,
     peerPublicKey,
     preSharedKey,
@@ -1066,6 +1172,153 @@ function parseWireguardUri(uri: string): ProxyNodeConfig {
   };
 }
 
+function parseNoTransportTls(
+  query: URLSearchParams,
+  type: "anytls" | "hysteria2" | "tuic",
+): ProxyTlsConfig {
+  const sni =
+    query.get("sni")?.trim() ||
+    query.get("peer")?.trim() ||
+    query.get("servername")?.trim() ||
+    undefined;
+  const insecure = ["1", "true"].includes(
+    (query.get("insecure") ?? query.get("allowInsecure") ?? query.get("allow_insecure") ?? "")
+      .trim()
+      .toLowerCase(),
+  );
+  const alpn = splitAlpn(query.get("alpn"));
+  const fingerprint =
+    (query.get("fp") ?? query.get("fingerprint"))?.trim().toLowerCase() || undefined;
+  if (fingerprint && type !== "anytls") {
+    throw new Error(`${type} URI tls fingerprint is not supported`);
+  }
+  return {
+    enabled: true,
+    insecure,
+    ...(sni ? { serverName: sni } : {}),
+    ...(alpn ? { alpn } : {}),
+    ...(fingerprint ? { fingerprint } : {}),
+  };
+}
+
+function parseAnyTlsUri(uri: string): ProxyNodeConfig {
+  const url = new URL(uri);
+  const host = url.hostname.replace(/^\[(.*)\]$/, "$1");
+  const port = Number(url.port);
+  if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error("anytls URI is missing host or port");
+  }
+  const password = safeDecode(url.username || url.password);
+  if (!password) throw new Error("anytls URI is missing password");
+  const query = url.searchParams;
+  const name = nodeName(url.hash ? safeDecode(url.hash.slice(1)) : undefined, host, port);
+  return {
+    name,
+    type: "anytls",
+    server: host,
+    port,
+    password,
+    alterId: 0,
+    security: "auto",
+    transport: defaultTransport(),
+    tls: parseNoTransportTls(query, "anytls"),
+    addresses: [],
+  };
+}
+
+function parseHysteria2Uri(uri: string): ProxyNodeConfig {
+  const url = new URL(uri);
+  const host = url.hostname.replace(/^\[(.*)\]$/, "$1");
+  const port = Number(url.port || "443");
+  if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error("hysteria2 URI is missing host or port");
+  }
+  const password = safeDecode(url.username || url.password);
+  if (!password) throw new Error("hysteria2 URI is missing password");
+  const query = url.searchParams;
+  const obfs = query.get("obfs")?.trim().toLowerCase() || undefined;
+  const obfsPassword = query.get("obfs-password")?.trim() || undefined;
+  if (obfs && !obfsPassword) throw new Error("hysteria2 URI obfs requires obfs-password");
+  if (!obfs && obfsPassword) throw new Error("hysteria2 URI obfs-password requires obfs");
+  if (obfs && obfs !== "salamander" && obfs !== "gecko") {
+    throw new Error(`hysteria2 URI has unsupported obfs ${obfs}`);
+  }
+  const upRaw = query.get("upmbps") ?? query.get("up");
+  const downRaw = query.get("downmbps") ?? query.get("down");
+  const parseMbps = (name: string, raw: string | null): number | undefined => {
+    if (!raw) return undefined;
+    const match = /^(\d+(?:\.\d+)?)$/.exec(raw.trim());
+    if (!match) throw new Error(`hysteria2 URI has invalid ${name}`);
+    return Number(match[1]);
+  };
+  const upMbps = parseMbps("up", upRaw);
+  const downMbps = parseMbps("down", downRaw);
+  const name = nodeName(url.hash ? safeDecode(url.hash.slice(1)) : undefined, host, port);
+  return {
+    name,
+    type: "hysteria2",
+    server: host,
+    port,
+    password,
+    alterId: 0,
+    security: "auto",
+    transport: defaultTransport(),
+    tls: parseNoTransportTls(query, "hysteria2"),
+    ...(upMbps !== undefined ? { upMbps } : {}),
+    ...(downMbps !== undefined ? { downMbps } : {}),
+    ...(obfs ? { obfs } : {}),
+    ...(obfsPassword ? { obfsPassword } : {}),
+    addresses: [],
+  };
+}
+
+function parseTuicUri(uri: string): ProxyNodeConfig {
+  const url = new URL(uri);
+  const host = url.hostname.replace(/^\[(.*)\]$/, "$1");
+  const port = Number(url.port);
+  if (!host || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error("tuic URI is missing host or port");
+  }
+  const query = url.searchParams;
+  if (query.get("token")) throw new Error("tuic URI uses unsupported v4 token auth");
+  const uuid = safeDecode(url.username);
+  const password = safeDecode(url.password);
+  if (!uuid) throw new Error("tuic URI is missing uuid");
+  if (!password) throw new Error("tuic URI is missing password");
+  const congestionRaw = (
+    query.get("congestion_control") ??
+    query.get("congestion-controller") ??
+    ""
+  )
+    .trim()
+    .toLowerCase();
+  if (congestionRaw && !["cubic", "new_reno", "bbr"].includes(congestionRaw)) {
+    throw new Error(`tuic URI has unsupported congestion control ${congestionRaw}`);
+  }
+  const relayRaw = (query.get("udp_relay_mode") ?? query.get("udp-relay-mode") ?? "")
+    .trim()
+    .toLowerCase();
+  if (relayRaw && relayRaw !== "native" && relayRaw !== "quic") {
+    throw new Error(`tuic URI has unsupported udp relay mode ${relayRaw}`);
+  }
+  const name = nodeName(url.hash ? safeDecode(url.hash.slice(1)) : undefined, host, port);
+  return {
+    name,
+    type: "tuic",
+    server: host,
+    port,
+    uuid,
+    password,
+    alterId: 0,
+    security: "auto",
+    transport: defaultTransport(),
+    tls: parseNoTransportTls(query, "tuic"),
+    ...(congestionRaw ? { congestionControl: congestionRaw as "cubic" | "new_reno" | "bbr" } : {}),
+    ...(relayRaw ? { udpRelayMode: relayRaw as "native" | "quic" } : {}),
+    addresses: [],
+  };
+}
+
 function parseProxyUri(uri: string): ProxyNodeConfig {
   const scheme = /^([a-z0-9+.-]+):\/\//i.exec(uri)?.[1]?.toLowerCase();
   if (!scheme) throw new Error("URI is missing scheme");
@@ -1078,6 +1331,13 @@ function parseProxyUri(uri: string): ProxyNodeConfig {
       return parseVlessUri(uri);
     case "trojan":
       return parseTrojanUri(uri);
+    case "anytls":
+      return parseAnyTlsUri(uri);
+    case "hysteria2":
+    case "hy2":
+      return parseHysteria2Uri(uri);
+    case "tuic":
+      return parseTuicUri(uri);
     case "socks":
     case "socks5":
       return parseSocksOrHttpUri(uri, "socks");

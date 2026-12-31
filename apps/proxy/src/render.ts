@@ -47,6 +47,16 @@ export function nodeTls(node: ProxyNodeConfig): Record<string, unknown> | undefi
   };
 }
 
+export function mandatoryTls(node: ProxyNodeConfig): Record<string, unknown> {
+  return (
+    nodeTls(node) ?? {
+      enabled: true,
+      server_name: node.tls.serverName ?? node.server,
+      insecure: node.tls.insecure,
+    }
+  );
+}
+
 export function wsHeaders(node: ProxyNodeConfig): Record<string, string> | undefined {
   const headers: Record<string, string> = { ...node.transport.headers };
   if (node.transport.host) {
