@@ -1,4 +1,5 @@
 import type {
+  ProxyDnsConfig,
   ProxyEngineContext,
   ProxyNodeConfig,
   ProxyRuleConfig,
@@ -93,6 +94,36 @@ function renderNode(node: ProxyNodeConfig, context: ProxyEngineContext): Record<
       };
   }
   void context;
+}
+
+function renderDns(dns: ProxyDnsConfig, final: string): Record<string, unknown> {
+  if (dns.fakeIp?.filter && dns.fakeIp.filter.length > 0) {
+    throw new Error("singbox adapter does not support proxy.dns.fake_ip.filter");
+  }
+  if (
+    dns.strategy &&
+    !["prefer_ipv4", "prefer_ipv6", "ipv4_only", "ipv6_only"].includes(dns.strategy)
+  ) {
+    throw new Error(`singbox adapter does not support dns strategy ${dns.strategy}`);
+  }
+  const detour = dns.detour ?? (dns.leakProtection ? final : undefined);
+  return {
+    servers: dns.servers.map((address, index) => ({
+      tag: `dns-${index + 1}`,
+      address,
+      ...(detour ? { detour: outboundTag(detour) } : {}),
+    })),
+    ...(dns.strategy ? { strategy: dns.strategy } : {}),
+    ...(dns.fakeIp?.enabled
+      ? {
+          fakeip: {
+            enabled: true,
+            inet4_range: dns.fakeIp.range ?? "198.18.0.0/15",
+            ...(dns.fakeIp.range6 ? { inet6_range: dns.fakeIp.range6 } : {}),
+          },
+        }
+      : {}),
+  };
 }
 
 function renderRuleSet(ruleSet: ProxyRuleSetConfig): Record<string, unknown> {
@@ -263,6 +294,9 @@ export const singboxEngine = createEngine({
         ...(inbound?.tun ? { auto_detect_interface: true } : {}),
       },
     };
+    if (context.model.dns) {
+      config.dns = renderDns(context.model.dns, context.model.final);
+    }
     if (context.engine.apiPort !== undefined) {
       config.experimental = {
         clash_api: {

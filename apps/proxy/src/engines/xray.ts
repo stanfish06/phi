@@ -1,4 +1,4 @@
-import type { ProxyNodeConfig } from "@phi/shared";
+import type { ProxyDnsConfig, ProxyNodeConfig } from "@phi/shared";
 import { createEngine } from "../engine";
 import { effectiveFingerprint, effectiveListen, requireSecret, wsHeaders } from "../render";
 
@@ -46,6 +46,25 @@ function streamSettings(
     stream.grpcSettings = { serviceName: node.transport.serviceName ?? "" };
   }
   return stream;
+}
+
+function renderXrayDns(dns: ProxyDnsConfig): Record<string, unknown> {
+  if (dns.fakeIp) {
+    throw new Error("xray adapter does not support proxy.dns.fake_ip; use sing-box or clash TUN");
+  }
+  if (dns.detour || dns.leakProtection) {
+    throw new Error("xray adapter does not support proxy.dns.detour/leak_protection");
+  }
+  const strategyMap: Record<string, string> = {
+    prefer_ipv4: "UseIP",
+    prefer_ipv6: "UseIP",
+    ipv4_only: "UseIPv4",
+    ipv6_only: "UseIPv6",
+  };
+  return {
+    servers: dns.servers,
+    ...(dns.strategy ? { queryStrategy: strategyMap[dns.strategy] } : {}),
+  };
 }
 
 function renderOutboundBody(node: ProxyNodeConfig): Record<string, unknown> {
@@ -320,6 +339,7 @@ export const xrayEngine = createEngine({
     return `${JSON.stringify(
       {
         log: { loglevel: "info" },
+        ...(model.dns ? { dns: renderXrayDns(model.dns) } : {}),
         inbounds,
         outbounds,
         routing: { domainStrategy: "AsIs", rules: routingRules },

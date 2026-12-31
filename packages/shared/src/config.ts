@@ -7,6 +7,7 @@ import { normalizeCountry, parseE164PhoneNumber } from "./phone";
 import { loadDotEnvFile } from "./dotenv";
 import type {
   ProxyConfig,
+  ProxyDnsConfig,
   ProxyEngineConfig,
   ProxyEngineName,
   ProxyGroupConfig,
@@ -179,6 +180,23 @@ const ProxyRuleSchema = Schema.Struct({
   outbound: Schema.String,
 });
 
+const ProxyDnsSchema = Schema.Struct({
+  servers: Schema.Array(Schema.String),
+  strategy: Schema.optional(
+    Schema.Literals(["prefer_ipv4", "prefer_ipv6", "ipv4_only", "ipv6_only"]),
+  ),
+  detour: Schema.optional(Schema.String),
+  leak_protection: Schema.optional(Schema.Boolean),
+  fake_ip: Schema.optional(
+    Schema.Struct({
+      enabled: Schema.optional(Schema.Boolean),
+      range: Schema.optional(Schema.String),
+      range6: Schema.optional(Schema.String),
+      filter: Schema.optional(Schema.Array(Schema.String)),
+    }),
+  ),
+});
+
 const ProxyRuleSetSchema = Schema.Struct({
   url: Schema.optional(Schema.String),
   path: Schema.optional(Schema.String),
@@ -214,6 +232,7 @@ const ProxySchema = Schema.Struct({
   groups: Schema.optional(Schema.Record(Schema.String, ProxyGroupSchema)),
   rules: Schema.optional(Schema.Array(ProxyRuleSchema)),
   rule_sets: Schema.optional(Schema.Record(Schema.String, ProxyRuleSetSchema)),
+  dns: Schema.optional(ProxyDnsSchema),
   subscriptions: Schema.optional(Schema.Record(Schema.String, ProxySubscriptionSchema)),
   engines: Schema.optional(Schema.Record(Schema.String, ProxyEngineSchema)),
 });
@@ -663,6 +682,38 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
       }
     }
   }
+  let proxyDns: ProxyDnsConfig | undefined;
+  if (parsed.proxy?.dns) {
+    const dns = parsed.proxy.dns;
+    const servers = dns.servers.map((server) => server.trim()).filter(Boolean);
+    if (servers.length === 0) throw new Error("proxy.dns.servers must not be empty");
+    const rawDetour = dns.detour?.trim() || undefined;
+    if (dns.detour !== undefined && !rawDetour) {
+      throw new Error("proxy.dns.detour must not be empty");
+    }
+    let fakeIp: ProxyDnsConfig["fakeIp"];
+    if (dns.fake_ip) {
+      const rawRange = dns.fake_ip.range?.trim() || undefined;
+      const rawRange6 = dns.fake_ip.range6?.trim() || undefined;
+      const filter = dns.fake_ip.filter?.map((item) => item.trim());
+      if (filter?.some((item) => !item)) {
+        throw new Error("proxy.dns.fake_ip.filter contains an empty value");
+      }
+      fakeIp = {
+        enabled: dns.fake_ip.enabled ?? true,
+        ...(rawRange ? { range: rawRange } : {}),
+        ...(rawRange6 ? { range6: rawRange6 } : {}),
+        ...(filter && filter.length > 0 ? { filter } : {}),
+      };
+    }
+    proxyDns = {
+      servers,
+      ...(dns.strategy ? { strategy: dns.strategy } : {}),
+      ...(rawDetour ? { detour: rawDetour } : {}),
+      ...(fakeIp ? { fakeIp } : {}),
+      leakProtection: dns.leak_protection ?? false,
+    };
+  }
   const resolveProxySecret = (
     label: string,
     envName: string | undefined,
@@ -1086,6 +1137,9 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
     }
   }
   const outbounds = new Set([...nodeNames, ...groupNames, "direct", "reject"]);
+  if (proxyDns?.detour && !outbounds.has(proxyDns.detour)) {
+    throw new Error(`proxy.dns.detour references unknown outbound: ${proxyDns.detour}`);
+  }
   const nodeByName = new Map(proxyNodes.map((node) => [node.name, node]));
   for (const node of proxyNodes) {
     if (!node.dialer) continue;
@@ -1327,6 +1381,7 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
       groups: proxyGroups,
       rules: proxyRules,
       ruleSets: proxyRuleSets,
+      ...(proxyDns ? { dns: proxyDns } : {}),
       final: proxyFinal,
       subscriptions: proxySubscriptions,
       engines: proxyEngines,

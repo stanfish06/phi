@@ -107,6 +107,21 @@ export interface ProxySubscriptionConfig {
   importRules: boolean;
 }
 
+export interface ProxyDnsFakeIpConfig {
+  enabled: boolean;
+  range?: string;
+  range6?: string;
+  filter?: string[];
+}
+
+export interface ProxyDnsConfig {
+  servers: string[];
+  strategy?: "prefer_ipv4" | "prefer_ipv6" | "ipv4_only" | "ipv6_only";
+  detour?: string;
+  fakeIp?: ProxyDnsFakeIpConfig;
+  leakProtection: boolean;
+}
+
 export interface ProxyRuleSetConfig {
   name: string;
   url?: string;
@@ -133,6 +148,7 @@ export interface ProxyConfig {
   groups: ProxyGroupConfig[];
   rules: ProxyRuleConfig[];
   ruleSets: ProxyRuleSetConfig[];
+  dns?: ProxyDnsConfig;
   final: string;
   subscriptions: ProxySubscriptionConfig[];
   engines: ProxyEngineConfig[];

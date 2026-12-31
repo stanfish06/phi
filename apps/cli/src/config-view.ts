@@ -50,6 +50,18 @@ export interface ConfigView {
       interval: number;
       detour: string | null;
     }>;
+    dns: {
+      servers: string[];
+      strategy: string | null;
+      detour: string | null;
+      leakProtection: boolean;
+      fakeIp: {
+        enabled: boolean;
+        range: string | null;
+        range6: string | null;
+        filter: string[];
+      } | null;
+    } | null;
     subscriptions: Array<{
       name: string;
       url: string | null;
@@ -163,6 +175,22 @@ export function configToView(config: PhiConfig): ConfigView {
         interval: ruleSet.interval,
         detour: ruleSet.detour ?? null,
       })),
+      dns: config.proxy.dns
+        ? {
+            servers: config.proxy.dns.servers,
+            strategy: config.proxy.dns.strategy ?? null,
+            detour: config.proxy.dns.detour ?? null,
+            leakProtection: config.proxy.dns.leakProtection,
+            fakeIp: config.proxy.dns.fakeIp
+              ? {
+                  enabled: config.proxy.dns.fakeIp.enabled,
+                  range: config.proxy.dns.fakeIp.range ?? null,
+                  range6: config.proxy.dns.fakeIp.range6 ?? null,
+                  filter: config.proxy.dns.fakeIp.filter ?? [],
+                }
+              : null,
+          }
+        : null,
       subscriptions: config.proxy.subscriptions.map((subscription) => ({
         name: subscription.name,
         url: subscription.urlConfigured ? "[redacted]" : null,
@@ -297,6 +325,23 @@ export function formatConfig(config: PhiConfig, color = false): string {
     for (const rule of view.proxy.rules) {
       lines.push(`    ${rule.type}(${rule.values.join(", ")}) -> ${rule.outbound}`);
     }
+  }
+  if (view.proxy.dns) {
+    lines.push(`  ${key("dns")}:`);
+    pairs("      ", [
+      ["servers", view.proxy.dns.servers],
+      ["strategy", view.proxy.dns.strategy],
+      ["detour", view.proxy.dns.detour],
+      ["leak_protection", view.proxy.dns.leakProtection],
+      ["fake_ip", view.proxy.dns.fakeIp?.enabled ?? false],
+      ...(view.proxy.dns.fakeIp
+        ? ([
+            ["fake_ip_range", view.proxy.dns.fakeIp.range],
+            ["fake_ip_range6", view.proxy.dns.fakeIp.range6],
+            ["fake_ip_filter", view.proxy.dns.fakeIp.filter],
+          ] as Array<[string, unknown]>)
+        : []),
+    ]);
   }
   if (view.proxy.ruleSets.length > 0) {
     lines.push(`  ${key("rule_sets")}:`);

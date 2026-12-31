@@ -722,6 +722,112 @@ describe("proxy adapters", () => {
     expect(() => daeEngine.renderConfig(context("dae", daeRuleSets))).toThrow("rule_sets");
   });
 
+  test("renders DNS configuration and fake-IP options with explicit limits", () => {
+    const base = buildModel();
+    const dnsModel: ProxyConfig = {
+      ...base,
+      dns: {
+        servers: ["https://1.1.1.1/dns-query", "1.1.1.1"],
+        strategy: "prefer_ipv4",
+        detour: "proxy",
+        fakeIp: { enabled: true, range: "198.18.0.0/15", range6: "fc00::/18" },
+        leakProtection: true,
+      },
+    };
+    const singbox = JSON.parse(singboxEngine.renderConfig(context("singbox", dnsModel))) as {
+      dns: {
+        servers: Array<Record<string, unknown>>;
+        strategy?: string;
+        fakeip?: Record<string, unknown>;
+      };
+    };
+    expect(singbox.dns).toEqual({
+      servers: [
+        { tag: "dns-1", address: "https://1.1.1.1/dns-query", detour: "proxy" },
+        { tag: "dns-2", address: "1.1.1.1", detour: "proxy" },
+      ],
+      strategy: "prefer_ipv4",
+      fakeip: { enabled: true, inet4_range: "198.18.0.0/15", inet6_range: "fc00::/18" },
+    });
+    const singboxFilter: ProxyConfig = {
+      ...dnsModel,
+      dns: {
+        ...(dnsModel.dns as NonNullable<ProxyConfig["dns"]>),
+        fakeIp: { enabled: true, filter: ["*.lan"] },
+      },
+    };
+    expect(() => singboxEngine.renderConfig(context("singbox", singboxFilter))).toThrow(
+      "fake_ip.filter",
+    );
+
+    const clashModel: ProxyConfig = {
+      ...base,
+      dns: {
+        servers: ["https://1.1.1.1/dns-query"],
+        fakeIp: { enabled: true, filter: ["*.lan", "geosite:cn"] },
+        leakProtection: true,
+      },
+    };
+    const clash = clashEngine.renderConfig(context("clash", clashModel));
+    expect(clash).toContain("dns:");
+    expect(clash).toContain("enhanced-mode: fake-ip");
+    expect(clash).toContain('fake-ip-range: "198.18.0.0/15"');
+    expect(clash).toContain('"*.lan"');
+    expect(clash).toContain('"geosite:cn"');
+    expect(clash).toContain("respect-rules: true");
+    expect(clash).toContain('- "https://1.1.1.1/dns-query"');
+    const dnsBase = dnsModel.dns as NonNullable<ProxyConfig["dns"]>;
+    expect(() =>
+      clashEngine.renderConfig(
+        context("clash", {
+          ...dnsModel,
+          dns: { ...dnsBase, strategy: undefined, detour: "proxy" },
+        }),
+      ),
+    ).toThrow("detour");
+    expect(() =>
+      clashEngine.renderConfig(
+        context("clash", {
+          ...dnsModel,
+          dns: { ...dnsBase, strategy: "ipv4_only", detour: undefined },
+        }),
+      ),
+    ).toThrow("strategy");
+
+    const xrayModel: ProxyConfig = {
+      ...base,
+      groups: [],
+      final: "vmess",
+      dns: { servers: ["https://1.1.1.1/dns-query"], strategy: "ipv4_only", leakProtection: false },
+    };
+    const xray = JSON.parse(xrayEngine.renderConfig(context("xray", xrayModel))) as {
+      dns: { servers: string[]; queryStrategy?: string };
+    };
+    expect(xray.dns).toEqual({
+      servers: ["https://1.1.1.1/dns-query"],
+      queryStrategy: "UseIPv4",
+    });
+    expect(() =>
+      xrayEngine.renderConfig(
+        context("xray", {
+          ...xrayModel,
+          dns: { servers: ["1.1.1.1"], fakeIp: { enabled: true }, leakProtection: false },
+        }),
+      ),
+    ).toThrow("fake_ip");
+    expect(() =>
+      xrayEngine.renderConfig(
+        context("xray", {
+          ...xrayModel,
+          dns: { servers: ["1.1.1.1"], detour: "embed", leakProtection: false },
+        }),
+      ),
+    ).toThrow("detour");
+
+    const daeModel: ProxyConfig = { ...base, inbound: undefined, dns: dnsModel.dns };
+    expect(() => daeEngine.renderConfig(context("dae", daeModel))).toThrow("[proxy.dns]");
+  });
+
   test("dae renders nodes/groups/routing and rejects local inbounds", () => {
     const withInbound = buildModel({
       inbound: { listen: "127.0.0.1", mixedPort: 2080, allowLan: false, tun: false },

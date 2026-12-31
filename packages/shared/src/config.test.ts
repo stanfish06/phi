@@ -1002,6 +1002,77 @@ detour = "missing"
     );
   });
 
+  test("parses proxy DNS config and validates detour and fake-IP fields", () => {
+    const dir = tempDir();
+    const configPath = path.join(dir, "phi.toml");
+    writeFileSync(
+      configPath,
+      `
+[proxy.nodes.a]
+type = "socks"
+server = "a.example.com"
+port = 1080
+
+[proxy.groups.proxy]
+type = "select"
+proxies = ["a"]
+
+[proxy.dns]
+servers = ["https://1.1.1.1/dns-query", "tls://8.8.8.8"]
+strategy = "prefer_ipv4"
+detour = "proxy"
+leak_protection = true
+
+[proxy.dns.fake_ip]
+enabled = true
+range = "198.18.0.0/15"
+range6 = "fc00::/18"
+filter = ["*.lan"]
+`,
+    );
+    const config = loadConfig({ configPath, env: { HOME: dir } });
+    expect(config.proxy.dns).toEqual({
+      servers: ["https://1.1.1.1/dns-query", "tls://8.8.8.8"],
+      strategy: "prefer_ipv4",
+      detour: "proxy",
+      leakProtection: true,
+      fakeIp: {
+        enabled: true,
+        range: "198.18.0.0/15",
+        range6: "fc00::/18",
+        filter: ["*.lan"],
+      },
+    });
+
+    writeFileSync(
+      configPath,
+      `
+[proxy.nodes.a]
+type = "socks"
+server = "a.example.com"
+port = 1080
+
+[proxy.dns]
+servers = ["1.1.1.1"]
+detour = "missing"
+`,
+    );
+    expect(() => loadConfig({ configPath, env: { HOME: dir } })).toThrow(
+      "dns.detour references unknown outbound",
+    );
+
+    writeFileSync(
+      configPath,
+      `
+[proxy.dns]
+servers = []
+`,
+    );
+    expect(() => loadConfig({ configPath, env: { HOME: dir } })).toThrow(
+      "servers must not be empty",
+    );
+  });
+
   test("parses wireguard nodes and openvpn profile engine", () => {
     const dir = tempDir();
     const profile = path.join(dir, "provider.ovpn");

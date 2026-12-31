@@ -112,6 +112,13 @@ token_env = "PHI_GB_TOKEN"
 # user_agent = "clash.meta"
 # import_rules = true
 #
+# [proxy.dns]
+# servers = ["https://1.1.1.1/dns-query", "tls://8.8.8.8"]
+# strategy = "prefer_ipv4"
+# detour = "proxy" # sing-box DNS detour; clash rejects detour and uses leak_protection
+# leak_protection = true
+# fake_ip = { enabled = true, range = "198.18.0.0/15", range6 = "fc00::/18" }
+#
 # [proxy.rule_sets.ads]
 # url = "https://example.com/ads.srs" # sing-box binary, clash provider format; or local path
 # format = "binary"

@@ -117,6 +117,9 @@ export const daeEngine = createEngine({
     if (model.ruleSets.length > 0) {
       throw new Error("dae adapter does not support rule_sets; remove [proxy.rule_sets.*]");
     }
+    if (model.dns) {
+      throw new Error("dae adapter does not support [proxy.dns]; remove it for dae");
+    }
     const lines: string[] = [
       "global {",
       "    log_level: info",

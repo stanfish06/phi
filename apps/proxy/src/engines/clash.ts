@@ -1,4 +1,4 @@
-import type { ProxyNodeConfig, ProxyRuleSetConfig } from "@phi/shared";
+import type { ProxyDnsConfig, ProxyNodeConfig, ProxyRuleSetConfig } from "@phi/shared";
 import { createEngine } from "../engine";
 import { effectiveFingerprint, effectiveListen, requireSecret, wsHeaders } from "../render";
 
@@ -25,6 +25,31 @@ function providerFormat(format: string, name: string): "yaml" | "text" | "mrs" {
   throw new Error(
     `clash adapter does not support rule_set format ${format} for ${name}; use yaml, text or mrs`,
   );
+}
+
+function renderDns(dns: ProxyDnsConfig): string[] {
+  if (dns.strategy) {
+    throw new Error(`clash adapter does not support proxy.dns.strategy ${dns.strategy}`);
+  }
+  if (dns.detour) {
+    throw new Error("clash adapter does not support proxy.dns.detour; use leak_protection");
+  }
+  const lines = ["dns:", "  enable: true"];
+  if (dns.fakeIp?.enabled) {
+    lines.push("  enhanced-mode: fake-ip");
+    lines.push(`  fake-ip-range: ${scalar(dns.fakeIp.range ?? "198.18.0.0/15")}`);
+    if (dns.fakeIp.range6) lines.push(`  fake-ip-range6: ${scalar(dns.fakeIp.range6)}`);
+    if (dns.fakeIp.filter && dns.fakeIp.filter.length > 0) {
+      lines.push("  fake-ip-filter:");
+      for (const entry of dns.fakeIp.filter) lines.push(`    - ${scalar(entry)}`);
+    }
+  } else {
+    lines.push("  enhanced-mode: redir-host");
+  }
+  if (dns.leakProtection) lines.push("  respect-rules: true");
+  lines.push("  nameserver:");
+  for (const server of dns.servers) lines.push(`    - ${scalar(server)}`);
+  return lines;
 }
 
 function renderRuleProvider(ruleSet: ProxyRuleSetConfig): Record<string, unknown> {
@@ -239,6 +264,7 @@ export const clashEngine = createEngine({
     lines.push(`bind-address: ${scalar(listen)}`);
     lines.push("mode: rule");
     lines.push("log-level: info");
+    if (model.dns) lines.push(...renderDns(model.dns));
     if (inbound?.tun) {
       lines.push("tun:");
       lines.push("  enable: true");
