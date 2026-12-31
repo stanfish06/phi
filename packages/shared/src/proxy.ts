@@ -61,6 +61,7 @@ export interface ProxyNodeConfig {
   tls: ProxyTlsConfig;
   plugin?: string;
   pluginOpts?: string;
+  dialer?: string;
   privateKey?: string;
   peerPublicKey?: string;
   preSharedKey?: string;

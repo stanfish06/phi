@@ -79,6 +79,7 @@ token_env = "PHI_GB_TOKEN"
 # port = 8388
 # method = "aes-256-gcm"
 # password_env = "PHI_PROXY_NODE_PASSWORD"
+# dialer = "front" # optional parent node/group for chained dialing
 #
 # Structured transport/TLS (legacy flat network/path/tls/sni still accepted):
 # [proxy.nodes.reality]

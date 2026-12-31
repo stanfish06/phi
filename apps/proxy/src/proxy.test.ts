@@ -463,6 +463,46 @@ describe("proxy adapters", () => {
     expect(() => daeEngine.renderConfig(context("dae", daeWsHost))).toThrow("host/headers");
   });
 
+  test("renders chained proxy dialers and rejects dae chains", () => {
+    const model = buildModel();
+    model.nodes = [
+      node({ name: "front", type: "socks", server: "front.example.com", port: 1080 }),
+      node({
+        name: "exit",
+        type: "vless",
+        server: "exit.example.com",
+        port: 443,
+        uuid: "exit-uuid",
+        dialer: "front",
+        tls: { enabled: true, insecure: false },
+      }),
+    ];
+    model.groups = [
+      { name: "proxy", type: "select", proxies: ["exit"], url: group.url, interval: 300 },
+    ];
+    const singbox = JSON.parse(singboxEngine.renderConfig(context("singbox", model))) as {
+      outbounds: Array<Record<string, unknown>>;
+    };
+    expect(singbox.outbounds.find((item) => item.tag === "front")).not.toHaveProperty("detour");
+    expect(singbox.outbounds.find((item) => item.tag === "exit")).toMatchObject({
+      detour: "front",
+    });
+
+    const clash = clashEngine.renderConfig(context("clash", model));
+    expect(clash).toContain('dialer-proxy: "front"');
+
+    const xrayModel = { ...model, groups: [], final: "exit" };
+    const xray = JSON.parse(xrayEngine.renderConfig(context("xray", xrayModel))) as {
+      outbounds: Array<Record<string, unknown>>;
+    };
+    expect(xray.outbounds.find((item) => item.tag === "exit")).toMatchObject({
+      proxySettings: { tag: "front" },
+    });
+    expect(() =>
+      daeEngine.renderConfig(context("dae", { ...xrayModel, inbound: undefined })),
+    ).toThrow("proxy chains");
+  });
+
   test("dae renders nodes/groups/routing and rejects local inbounds", () => {
     const withInbound = buildModel({
       inbound: { listen: "127.0.0.1", mixedPort: 2080, allowLan: false, tun: false },

@@ -102,6 +102,7 @@ function renderNode(node: ProxyNodeConfig): Record<string, unknown> {
     name: node.name,
     server: node.server,
     port: node.port,
+    ...(node.dialer ? { "dialer-proxy": node.dialer } : {}),
   };
   const label = `proxy.nodes.${node.name}`;
   switch (node.type) {

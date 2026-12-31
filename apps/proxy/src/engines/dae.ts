@@ -27,6 +27,9 @@ function renderNode(node: ProxyNodeConfig): string {
   if (node.plugin) {
     throw new Error(`dae adapter does not support shadowsocks plugin for ${node.name}`);
   }
+  if (node.dialer) {
+    throw new Error(`dae adapter does not support proxy chains for ${node.name}`);
+  }
   const lines: string[] = ["node {", `    tag: ${quote(node.name)}`];
   const typeMap: Record<ProxyNodeConfig["type"], string> = {
     socks: "socks5",

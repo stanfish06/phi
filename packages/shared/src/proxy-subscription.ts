@@ -85,7 +85,8 @@ export function readSubscriptionSnapshot(
       !isRecord(node.tls) ||
       typeof node.tls.enabled !== "boolean" ||
       typeof node.tls.insecure !== "boolean" ||
-      !Array.isArray(node.addresses)
+      !Array.isArray(node.addresses) ||
+      (node.dialer !== undefined && typeof node.dialer !== "string")
     ) {
       throw new Error(
         `proxy.subscriptions.${name}: invalid snapshot node at index ${index} in ${filePath}`,
@@ -280,6 +281,7 @@ function parseClashProxy(raw: unknown, warnings: string[]): ProxyNodeConfig | nu
     throw new Error(`proxy ${rawName} has invalid port`);
   }
   const consumed = new Set<string>(["name", "type", "server", "port"]);
+  let dialer: string | undefined;
   const tls: ProxyTlsConfig = defaultTls();
   let transport: ProxyTransportConfig = defaultTransport();
   let plugin: string | undefined;
@@ -302,6 +304,13 @@ function parseClashProxy(raw: unknown, warnings: string[]): ProxyNodeConfig | nu
     consumed.add(key);
     return raw[key];
   };
+  const rawDialer = asString(take("dialer-proxy"))?.trim();
+  if (rawDialer) {
+    if (rawDialer === "DIRECT" || rawDialer === "direct" || rawDialer === "REJECT") {
+      throw new Error(`proxy ${rawName} has unsupported dialer-proxy ${rawDialer}`);
+    }
+    dialer = rawDialer;
+  }
 
   if (type === "shadowsocks") {
     method = asString(take("cipher"))?.trim() ?? asString(take("method"))?.trim();
@@ -460,6 +469,7 @@ function parseClashProxy(raw: unknown, warnings: string[]): ProxyNodeConfig | nu
     tls,
     ...(plugin ? { plugin } : {}),
     ...(pluginOpts ? { pluginOpts } : {}),
+    ...(dialer ? { dialer } : {}),
     privateKey,
     peerPublicKey,
     preSharedKey,

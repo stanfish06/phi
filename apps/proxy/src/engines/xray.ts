@@ -48,7 +48,7 @@ function streamSettings(
   return stream;
 }
 
-function renderOutbound(node: ProxyNodeConfig): Record<string, unknown> {
+function renderOutboundBody(node: ProxyNodeConfig): Record<string, unknown> {
   const label = `proxy.nodes.${node.name}`;
   const address = { address: node.server, port: node.port };
   switch (node.type) {
@@ -193,6 +193,12 @@ function renderOutbound(node: ProxyNodeConfig): Record<string, unknown> {
       };
     }
   }
+}
+
+function renderOutbound(node: ProxyNodeConfig): Record<string, unknown> {
+  const outbound = renderOutboundBody(node);
+  if (!node.dialer) return outbound;
+  return { ...outbound, proxySettings: { tag: node.dialer } };
 }
 
 export const xrayEngine = createEngine({

@@ -7,6 +7,7 @@ function renderNode(node: ProxyNodeConfig, context: ProxyEngineContext): Record<
     tag: node.name,
     server: node.server,
     server_port: node.port,
+    ...(node.dialer ? { detour: node.dialer } : {}),
   };
   const label = `proxy.nodes.${node.name}`;
   switch (node.type) {

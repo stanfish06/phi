@@ -125,6 +125,7 @@ proxies:
     network: grpc
     grpc-opts:
       grpc-service-name: svc
+    dialer-proxy: SS
     reality-opts:
       public-key: pub
       short-id: abcd
@@ -174,6 +175,7 @@ rules:
     expect(result.nodes[1]).toMatchObject({
       type: "vless",
       transport: { type: "grpc", serviceName: "svc" },
+      dialer: "SS",
       tls: {
         enabled: true,
         serverName: "cdn.example.com",

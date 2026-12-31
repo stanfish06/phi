@@ -30,6 +30,7 @@ export interface ConfigView {
       method: string | null;
       network: string;
       tls: boolean;
+      dialer: string | null;
       credentials: string | null;
     }>;
     groups: Array<{
@@ -129,6 +130,7 @@ export function configToView(config: PhiConfig): ConfigView {
         method: node.method ?? null,
         network: node.transport.type,
         tls: node.tls.enabled,
+        dialer: node.dialer ?? null,
         credentials: node.password || node.uuid ? "[redacted]" : null,
       })),
       groups: config.proxy.groups.map((group) => ({
@@ -257,6 +259,7 @@ export function formatConfig(config: PhiConfig, color = false): string {
         ["method", node.method],
         ["network", node.network],
         ["tls", node.tls],
+        ...(node.dialer ? ([["dialer", node.dialer]] as Array<[string, unknown]>) : []),
         ["credentials", node.credentials],
       ]);
     }

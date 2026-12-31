@@ -788,6 +788,105 @@ url_env = "SUB_URL"
     );
   });
 
+  test("validates chained proxy dialers and cycles", () => {
+    const dir = tempDir();
+    const configPath = path.join(dir, "phi.toml");
+    writeFileSync(
+      configPath,
+      `
+[proxy.nodes.front]
+type = "socks"
+server = "front.example.com"
+port = 1080
+
+[proxy.nodes.exit]
+type = "vless"
+server = "exit.example.com"
+port = 443
+uuid_env = "UUID"
+dialer = "front"
+`,
+    );
+    const config = loadConfig({
+      configPath,
+      resolveSecrets: "proxy",
+      env: { HOME: dir, UUID: "uuid" },
+    });
+    expect(config.proxy.nodes.find((node) => node.name === "exit")?.dialer).toBe("front");
+
+    writeFileSync(
+      configPath,
+      `
+[proxy.nodes.exit]
+type = "socks"
+server = "exit.example.com"
+port = 1080
+dialer = "missing"
+`,
+    );
+    expect(() => loadConfig({ configPath, env: { HOME: dir } })).toThrow(
+      "dialer references unknown outbound",
+    );
+
+    writeFileSync(
+      configPath,
+      `
+[proxy.nodes.a]
+type = "socks"
+server = "a.example.com"
+port = 1080
+dialer = "b"
+
+[proxy.nodes.b]
+type = "socks"
+server = "b.example.com"
+port = 1080
+dialer = "a"
+`,
+    );
+    expect(() => loadConfig({ configPath, env: { HOME: dir } })).toThrow("cycle");
+
+    writeFileSync(
+      configPath,
+      `
+[proxy.nodes.a]
+type = "socks"
+server = "a.example.com"
+port = 1080
+dialer = "g"
+
+[proxy.groups.g]
+type = "select"
+proxies = ["a"]
+`,
+    );
+    expect(() => loadConfig({ configPath, env: { HOME: dir } })).toThrow("cycle");
+
+    writeFileSync(
+      configPath,
+      `
+[proxy.nodes.a]
+type = "socks"
+server = "a.example.com"
+port = 1080
+dialer = "a"
+`,
+    );
+    expect(() => loadConfig({ configPath, env: { HOME: dir } })).toThrow("itself");
+
+    writeFileSync(
+      configPath,
+      `
+[proxy.nodes.a]
+type = "socks"
+server = "a.example.com"
+port = 1080
+dialer = "direct"
+`,
+    );
+    expect(() => loadConfig({ configPath, env: { HOME: dir } })).toThrow("proxy node or group");
+  });
+
   test("parses wireguard nodes and openvpn profile engine", () => {
     const dir = tempDir();
     const profile = path.join(dir, "provider.ovpn");

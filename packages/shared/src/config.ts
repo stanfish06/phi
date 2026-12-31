@@ -131,6 +131,7 @@ const ProxyNodeSchema = Schema.Struct({
   transport: Schema.optional(ProxyTransportSchema),
   plugin: Schema.optional(Schema.String),
   plugin_opts: Schema.optional(Schema.String),
+  dialer: Schema.optional(Schema.String),
   private_key_env: Schema.optional(Schema.String),
   private_key_file: Schema.optional(Schema.String),
   peer_public_key_env: Schema.optional(Schema.String),
@@ -744,6 +745,13 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
     if (node.plugin !== undefined && !node.plugin.trim()) {
       throw new Error(`${label}.plugin must not be empty`);
     }
+    const dialer = node.dialer?.trim() || undefined;
+    if (node.dialer !== undefined && !dialer) {
+      throw new Error(`${label}.dialer must not be empty`);
+    }
+    if (dialer === "direct" || dialer === "DIRECT") {
+      throw new Error(`${label}.dialer must reference a proxy node or group`);
+    }
 
     if (
       !supportsTransport &&
@@ -936,6 +944,7 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
       tls,
       ...(node.plugin ? { plugin: node.plugin.trim() } : {}),
       ...(node.plugin_opts?.trim() ? { pluginOpts: node.plugin_opts.trim() } : {}),
+      ...(dialer ? { dialer } : {}),
       privateKey,
       peerPublicKey,
       preSharedKey,
@@ -1048,6 +1057,18 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
     }
   }
   const outbounds = new Set([...nodeNames, ...groupNames, "direct"]);
+  const nodeByName = new Map(proxyNodes.map((node) => [node.name, node]));
+  for (const node of proxyNodes) {
+    if (!node.dialer) continue;
+    if (node.dialer === node.name) {
+      throw new Error(`proxy.nodes.${node.name}.dialer cannot reference itself`);
+    }
+    if (!outbounds.has(node.dialer)) {
+      throw new Error(
+        `proxy.nodes.${node.name}.dialer references unknown outbound: ${node.dialer}`,
+      );
+    }
+  }
   for (const group of proxyGroups) {
     for (const member of group.proxies) {
       if (!outbounds.has(member)) {
@@ -1058,23 +1079,23 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
       }
     }
   }
+  const groupByName = new Map(proxyGroups.map((group) => [group.name, group]));
+  const edges = new Map<string, string[]>();
+  for (const node of proxyNodes) edges.set(node.name, node.dialer ? [node.dialer] : []);
+  for (const group of proxyGroups) edges.set(group.name, group.proxies);
   const visiting = new Set<string>();
   const visited = new Set<string>();
-  const groupByName = new Map(proxyGroups.map((group) => [group.name, group]));
-  const visitGroup = (name: string): void => {
+  const visitOutbound = (name: string): void => {
     if (visited.has(name)) return;
-    if (visiting.has(name)) throw new Error(`proxy group cycle detected at ${name}`);
+    if (visiting.has(name)) throw new Error(`proxy outbound cycle detected at ${name}`);
     visiting.add(name);
-    const group = groupByName.get(name);
-    if (group) {
-      for (const member of group.proxies) {
-        if (groupByName.has(member)) visitGroup(member);
-      }
+    for (const target of edges.get(name) ?? []) {
+      if (nodeByName.has(target) || groupByName.has(target)) visitOutbound(target);
     }
     visiting.delete(name);
     visited.add(name);
   };
-  for (const group of proxyGroups) visitGroup(group.name);
+  for (const name of [...nodeNames, ...groupNames]) visitOutbound(name);
   const proxyRules: ProxyRuleConfig[] = [];
   for (const [index, rule] of (parsed.proxy?.rules ?? []).entries()) {
     const values = rule.values.map((value) => value.trim()).filter(Boolean);
