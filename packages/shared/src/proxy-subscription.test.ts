@@ -162,6 +162,13 @@ rules:
   - IP-CIDR,10.0.0.0/8,DIRECT,no-resolve
   - DOMAIN,exact.example.com,Proxy
   - DOMAIN-KEYWORD,ads,Proxy
+  - DOMAIN-REGEX,^ad[0-9]+\\.,REJECT
+  - GEOSITE,cn,DIRECT
+  - GEOIP,cn,DIRECT,no-resolve
+  - IP-ASN,13335,DIRECT
+  - PROCESS-NAME,curl,Proxy
+  - PROCESS-PATH,/usr/bin/curl,Proxy
+  - RULE-SET,ads,REJECT
   - MATCH,Proxy
 `;
     const result = parseProxySubscription(yaml);
@@ -193,23 +200,29 @@ rules:
       {
         name: "Proxy",
         type: "url-test",
-        proxies: ["SS", "VLESS", "direct"],
+        proxies: ["SS", "VLESS", "direct", "reject"],
         url: "http://www.gstatic.com/generate_204",
         interval: 120,
-        tolerance: undefined,
       },
     ]);
     expect(result.rules).toEqual([
       { type: "domain_suffix", values: ["example.com"], outbound: "Proxy" },
       { type: "ip_cidr", values: ["10.0.0.0/8"], outbound: "direct" },
       { type: "domain", values: ["exact.example.com"], outbound: "Proxy" },
+      { type: "domain_keyword", values: ["ads"], outbound: "Proxy" },
+      { type: "domain_regex", values: ["^ad[0-9]+\\."], outbound: "reject" },
+      { type: "geosite", values: ["cn"], outbound: "direct" },
+      { type: "geoip", values: ["cn"], outbound: "direct" },
+      { type: "asn", values: ["13335"], outbound: "direct" },
+      { type: "process_name", values: ["curl"], outbound: "Proxy" },
+      { type: "process_path", values: ["/usr/bin/curl"], outbound: "Proxy" },
     ]);
     expect(result.warnings.join("\n")).toContain("proxy-providers");
     expect(result.warnings.join("\n")).toContain("hysteria2");
     expect(result.warnings.join("\n")).toContain("ignored field(s) udp");
     expect(result.warnings.join("\n")).toContain("load-balance");
-    expect(result.warnings.join("\n")).toContain("REJECT");
-    expect(result.warnings.join("\n")).toContain("DOMAIN-KEYWORD");
+    expect(result.warnings.join("\n")).toContain("Missing");
+    expect(result.warnings.join("\n")).toContain("RULE-SET");
     expect(result.warnings.join("\n")).toContain("MATCH");
   });
 

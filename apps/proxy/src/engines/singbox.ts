@@ -1,4 +1,9 @@
-import type { ProxyEngineContext, ProxyNodeConfig } from "@phi/shared";
+import type {
+  ProxyEngineContext,
+  ProxyNodeConfig,
+  ProxyRuleConfig,
+  ProxyRuleSetConfig,
+} from "@phi/shared";
 import { createEngine } from "../engine";
 import { effectiveListen, nodeTls, nodeTransport, outboundTag, requireSecret } from "../render";
 
@@ -90,6 +95,96 @@ function renderNode(node: ProxyNodeConfig, context: ProxyEngineContext): Record<
   void context;
 }
 
+function renderRuleSet(ruleSet: ProxyRuleSetConfig): Record<string, unknown> {
+  if (ruleSet.format !== "binary" && ruleSet.format !== "source") {
+    throw new Error(
+      `singbox adapter does not support rule_set format ${ruleSet.format} for ${ruleSet.name}; use binary or source`,
+    );
+  }
+  if (ruleSet.url) {
+    return {
+      type: "remote",
+      tag: ruleSet.name,
+      format: ruleSet.format,
+      url: ruleSet.url,
+      download_detour: ruleSet.detour ?? "direct",
+    };
+  }
+  if (!ruleSet.path) {
+    throw new Error(`singbox rule_set ${ruleSet.name} requires url or path`);
+  }
+  return {
+    type: "local",
+    tag: ruleSet.name,
+    format: ruleSet.format,
+    path: ruleSet.path,
+  };
+}
+
+function geositeRuleSet(
+  ruleSets: Array<Record<string, unknown>>,
+  kind: "geosite" | "geoip",
+  value: string,
+): string {
+  if (!/^[A-Za-z0-9._-]+$/.test(value)) {
+    throw new Error(`singbox ${kind} rule value contains unsupported characters: ${value}`);
+  }
+  const tag = `${kind}-${value}`;
+  if (!ruleSets.some((ruleSet) => ruleSet.tag === tag)) {
+    const repo = kind === "geosite" ? "sing-geosite" : "sing-geoip";
+    ruleSets.push({
+      type: "remote",
+      tag,
+      format: "binary",
+      url: `https://raw.githubusercontent.com/SagerNet/${repo}/rule-set/${tag}.srs`,
+      download_detour: "direct",
+    });
+  }
+  return tag;
+}
+
+function renderRouteRule(
+  rule: ProxyRuleConfig,
+  ruleSets: Array<Record<string, unknown>>,
+): Record<string, unknown> {
+  const outbound = outboundTag(rule.outbound);
+  switch (rule.type) {
+    case "domain":
+      return { domain: rule.values, outbound };
+    case "domain_suffix":
+      return { domain_suffix: rule.values, outbound };
+    case "domain_keyword":
+      return { domain_keyword: rule.values, outbound };
+    case "domain_regex":
+      return { domain_regex: rule.values, outbound };
+    case "ip_cidr":
+      return { ip_cidr: rule.values, outbound };
+    case "geosite":
+      return {
+        rule_set: rule.values.map((value) => geositeRuleSet(ruleSets, "geosite", value)),
+        outbound,
+      };
+    case "geoip":
+      return {
+        rule_set: rule.values.map((value) => geositeRuleSet(ruleSets, "geoip", value)),
+        outbound,
+      };
+    case "rule_set":
+      for (const value of rule.values) {
+        if (!ruleSets.some((ruleSet) => ruleSet.tag === value)) {
+          throw new Error(`singbox rule_set rule references unknown rule_set: ${value}`);
+        }
+      }
+      return { rule_set: rule.values, outbound };
+    case "process_name":
+      return { process_name: rule.values, outbound };
+    case "process_path":
+      return { process_path: rule.values, outbound };
+    case "asn":
+      throw new Error("singbox adapter does not support asn rules; use ip_cidr or a rule_set");
+  }
+}
+
 export const singboxEngine = createEngine({
   name: "singbox",
   defaultBinary: "sing-box",
@@ -148,16 +243,14 @@ export const singboxEngine = createEngine({
     for (const node of context.model.nodes) {
       outbounds.push(renderNode(node, context));
     }
+    outbounds.push({ type: "block", tag: "reject" });
     outbounds.push({ type: "direct", tag: "direct" });
 
-    const rules = context.model.rules.map((rule) => {
-      if (rule.type === "domain")
-        return { domain: rule.values, outbound: outboundTag(rule.outbound) };
-      if (rule.type === "domain_suffix") {
-        return { domain_suffix: rule.values, outbound: outboundTag(rule.outbound) };
-      }
-      return { ip_cidr: rule.values, outbound: outboundTag(rule.outbound) };
-    });
+    const ruleSets = context.model.ruleSets.map(renderRuleSet);
+    const rules = context.model.rules.map((rule) => renderRouteRule(rule, ruleSets));
+    const needsProcessLookup = context.model.rules.some(
+      (rule) => rule.type === "process_name" || rule.type === "process_path",
+    );
     const config: Record<string, unknown> = {
       log: { level: "info", timestamp: true },
       inbounds,
@@ -165,6 +258,8 @@ export const singboxEngine = createEngine({
       route: {
         rules,
         final: outboundTag(context.model.final),
+        ...(ruleSets.length > 0 ? { rule_set: ruleSets } : {}),
+        ...(needsProcessLookup ? { find_process: true } : {}),
         ...(inbound?.tun ? { auto_detect_interface: true } : {}),
       },
     };

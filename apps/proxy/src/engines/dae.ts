@@ -7,7 +7,9 @@ function quote(value: string): string {
 }
 
 function target(name: string): string {
-  return name === "direct" ? "direct" : name;
+  if (name === "direct") return "direct";
+  if (name === "reject") return "block";
+  return name;
 }
 
 function renderNode(node: ProxyNodeConfig): string {
@@ -112,6 +114,9 @@ export const daeEngine = createEngine({
         "dae adapter does not support local inbound ports; remove [proxy.inbound] port fields for dae",
       );
     }
+    if (model.ruleSets.length > 0) {
+      throw new Error("dae adapter does not support rule_sets; remove [proxy.rule_sets.*]");
+    }
     const lines: string[] = [
       "global {",
       "    log_level: info",
@@ -142,10 +147,51 @@ export const daeEngine = createEngine({
     lines.push("routing {");
     for (const rule of model.rules) {
       const destination = target(rule.outbound);
-      if (rule.type === "ip_cidr") {
-        lines.push(`    dip(${rule.values.join(", ")}) -> ${destination}`);
-      } else {
-        lines.push(`    domain(${rule.values.join(", ")}) -> ${destination}`);
+      switch (rule.type) {
+        case "domain":
+          lines.push(
+            `    domain(${rule.values.map((value) => `full: ${value}`).join(", ")}) -> ${destination}`,
+          );
+          break;
+        case "domain_suffix":
+          lines.push(
+            `    domain(${rule.values.map((value) => `suffix: ${value}`).join(", ")}) -> ${destination}`,
+          );
+          break;
+        case "domain_keyword":
+          lines.push(
+            `    domain(${rule.values.map((value) => `keyword: ${value}`).join(", ")}) -> ${destination}`,
+          );
+          break;
+        case "domain_regex":
+          lines.push(
+            `    domain(${rule.values.map((value) => `regex: ${quote(value)}`).join(", ")}) -> ${destination}`,
+          );
+          break;
+        case "ip_cidr":
+          lines.push(`    dip(${rule.values.join(", ")}) -> ${destination}`);
+          break;
+        case "geosite":
+          lines.push(
+            `    domain(${rule.values.map((value) => `geosite:${value}`).join(", ")}) -> ${destination}`,
+          );
+          break;
+        case "geoip":
+          lines.push(
+            `    dip(${rule.values.map((value) => `geoip:${value}`).join(", ")}) -> ${destination}`,
+          );
+          break;
+        case "process_name":
+          lines.push(
+            `    pname(${rule.values.map((value) => quote(value)).join(", ")}) -> ${destination}`,
+          );
+          break;
+        case "process_path":
+          throw new Error("dae adapter does not support process_path rules; use process_name");
+        case "asn":
+          throw new Error("dae adapter does not support asn rules; use ip_cidr or geoip");
+        case "rule_set":
+          throw new Error("dae adapter does not support rule_set rules");
       }
     }
     lines.push(`    fallback: ${target(model.final)}`);

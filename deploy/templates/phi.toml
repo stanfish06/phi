@@ -112,10 +112,19 @@ token_env = "PHI_GB_TOKEN"
 # user_agent = "clash.meta"
 # import_rules = true
 #
+# [proxy.rule_sets.ads]
+# url = "https://example.com/ads.srs" # sing-box binary, clash provider format; or local path
+# format = "binary"
+#
 # [[proxy.rules]]
 # type = "domain_suffix"
 # values = ["example.com"]
 # outbound = "proxy"
+#
+# [[proxy.rules]]
+# type = "geosite"
+# values = ["category-ads-all"]
+# outbound = "reject" # also direct, node or group
 #
 # [proxy.engines.singbox]
 # binary = "sing-box" # defaults: sing-box, mihomo, xray, dae, openvpn

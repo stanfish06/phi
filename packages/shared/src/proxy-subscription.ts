@@ -111,7 +111,19 @@ export function readSubscriptionSnapshot(
   for (const [index, rule] of parsed.rules.entries()) {
     if (
       !isRecord(rule) ||
-      !["domain", "domain_suffix", "ip_cidr"].includes(String(rule.type)) ||
+      ![
+        "domain",
+        "domain_suffix",
+        "domain_keyword",
+        "domain_regex",
+        "ip_cidr",
+        "geosite",
+        "geoip",
+        "asn",
+        "rule_set",
+        "process_name",
+        "process_path",
+      ].includes(String(rule.type)) ||
       !Array.isArray(rule.values) ||
       rule.values.some((item) => typeof item !== "string") ||
       typeof rule.outbound !== "string"
@@ -628,12 +640,23 @@ function parseClashYaml(content: string): ParsedProxySubscription {
       if (typeof item !== "string") continue;
       const target = item.trim();
       if (!target) continue;
-      const mapped = target.toUpperCase() === "DIRECT" ? "direct" : target;
-      if (mapped === "REJECT" || mapped === "REJECT-DROP" || mapped === "PASS") {
+      const upperTarget = target.toUpperCase();
+      const mapped =
+        upperTarget === "DIRECT"
+          ? "direct"
+          : upperTarget === "REJECT" || upperTarget === "REJECT-DROP"
+            ? "reject"
+            : target;
+      if (mapped === "PASS") {
         warnings.push(`proxy group ${name}: skipped unsupported member ${mapped}`);
         continue;
       }
-      if (!nodeNames.has(mapped) && !allGroupNames.has(mapped) && mapped !== "direct") {
+      if (
+        !nodeNames.has(mapped) &&
+        !allGroupNames.has(mapped) &&
+        mapped !== "direct" &&
+        mapped !== "reject"
+      ) {
         warnings.push(`proxy group ${name}: skipped unknown member ${mapped}`);
         continue;
       }
@@ -660,7 +683,7 @@ function parseClashYaml(content: string): ParsedProxySubscription {
   }
 
   const rules: ProxyRuleConfig[] = [];
-  const knownOutbounds = new Set<string>([...nodeNames, ...groupNames, "direct"]);
+  const knownOutbounds = new Set<string>([...nodeNames, ...groupNames, "direct", "reject"]);
   for (const rawRule of Array.isArray(doc.rules) ? doc.rules : []) {
     if (typeof rawRule !== "string") {
       warnings.push("skipped non-string rule entry");
@@ -678,7 +701,13 @@ function parseClashYaml(content: string): ParsedProxySubscription {
       warnings.push("skipped MATCH rule; use [proxy] final to select the fallback outbound");
       continue;
     }
-    const target = targetRaw.toUpperCase() === "DIRECT" ? "direct" : targetRaw;
+    const targetUpper = targetRaw.toUpperCase();
+    const target =
+      targetUpper === "DIRECT"
+        ? "direct"
+        : targetUpper === "REJECT" || targetUpper === "REJECT-DROP"
+          ? "reject"
+          : targetRaw;
     if (!knownOutbounds.has(target)) {
       warnings.push(`skipped rule ${rawRule}: unsupported outbound ${targetRaw}`);
       continue;
@@ -686,8 +715,15 @@ function parseClashYaml(content: string): ParsedProxySubscription {
     const ruleTypeMap: Record<string, ProxyRuleType> = {
       DOMAIN: "domain",
       "DOMAIN-SUFFIX": "domain_suffix",
+      "DOMAIN-KEYWORD": "domain_keyword",
+      "DOMAIN-REGEX": "domain_regex",
       "IP-CIDR": "ip_cidr",
       "IP-CIDR6": "ip_cidr",
+      GEOSITE: "geosite",
+      GEOIP: "geoip",
+      "IP-ASN": "asn",
+      "PROCESS-NAME": "process_name",
+      "PROCESS-PATH": "process_path",
     };
     const ruleType = ruleTypeMap[kind];
     if (!ruleType) {

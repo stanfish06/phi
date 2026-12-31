@@ -1,4 +1,4 @@
-import type { ProxyNodeConfig } from "@phi/shared";
+import type { ProxyNodeConfig, ProxyRuleSetConfig } from "@phi/shared";
 import { createEngine } from "../engine";
 import { effectiveFingerprint, effectiveListen, requireSecret, wsHeaders } from "../render";
 
@@ -15,7 +15,47 @@ function scalar(value: unknown): string {
 }
 
 function target(name: string): string {
-  return name === "direct" ? "DIRECT" : name;
+  if (name === "direct") return "DIRECT";
+  if (name === "reject") return "REJECT";
+  return name;
+}
+
+function providerFormat(format: string, name: string): "yaml" | "text" | "mrs" {
+  if (format === "yaml" || format === "text" || format === "mrs") return format;
+  throw new Error(
+    `clash adapter does not support rule_set format ${format} for ${name}; use yaml, text or mrs`,
+  );
+}
+
+function renderRuleProvider(ruleSet: ProxyRuleSetConfig): Record<string, unknown> {
+  if (ruleSet.detour) {
+    throw new Error(`clash adapter does not support rule_set detour for ${ruleSet.name}`);
+  }
+  const format = providerFormat(ruleSet.format, ruleSet.name);
+  const behavior = ruleSet.behavior ?? "classical";
+  if (!["domain", "ipcidr", "classical"].includes(behavior)) {
+    throw new Error(
+      `clash adapter does not support rule_set behavior ${behavior} for ${ruleSet.name}`,
+    );
+  }
+  const extension = format === "mrs" ? "mrs" : format === "text" ? "txt" : "yaml";
+  if (ruleSet.url) {
+    return {
+      type: "http",
+      behavior,
+      format,
+      url: ruleSet.url,
+      path: `./${ruleSet.name}.${extension}`,
+      interval: ruleSet.interval,
+    };
+  }
+  if (!ruleSet.path) throw new Error(`clash rule_set ${ruleSet.name} requires url or path`);
+  return {
+    type: "file",
+    behavior,
+    format,
+    path: ruleSet.path,
+  };
 }
 
 function clashTls(
@@ -236,16 +276,60 @@ export const clashEngine = createEngine({
         lines.push(`  - ${scalar(entry)}`);
       }
     }
+    if (model.ruleSets.length > 0) {
+      const providers: Record<string, unknown> = {};
+      for (const ruleSet of model.ruleSets) {
+        providers[ruleSet.name] = renderRuleProvider(ruleSet);
+      }
+      lines.push("rule-providers:");
+      for (const [name, provider] of Object.entries(providers)) {
+        lines.push(`  ${scalar(name)}: ${scalar(provider)}`);
+      }
+    }
+    const ruleSetNames = new Set(model.ruleSets.map((ruleSet) => ruleSet.name));
     lines.push("rules:");
     for (const rule of model.rules) {
       for (const value of rule.values) {
-        if (rule.type === "domain")
-          lines.push(`  - ${scalar(`DOMAIN,${value},${target(rule.outbound)}`)}`);
-        else if (rule.type === "domain_suffix") {
-          lines.push(`  - ${scalar(`DOMAIN-SUFFIX,${value},${target(rule.outbound)}`)}`);
-        } else {
-          const kind = value.includes(":") ? "IP-CIDR6" : "IP-CIDR";
-          lines.push(`  - ${scalar(`${kind},${value},${target(rule.outbound)},no-resolve`)}`);
+        const outbound = target(rule.outbound);
+        switch (rule.type) {
+          case "domain":
+            lines.push(`  - ${scalar(`DOMAIN,${value},${outbound}`)}`);
+            break;
+          case "domain_suffix":
+            lines.push(`  - ${scalar(`DOMAIN-SUFFIX,${value},${outbound}`)}`);
+            break;
+          case "domain_keyword":
+            lines.push(`  - ${scalar(`DOMAIN-KEYWORD,${value},${outbound}`)}`);
+            break;
+          case "domain_regex":
+            lines.push(`  - ${scalar(`DOMAIN-REGEX,${value},${outbound}`)}`);
+            break;
+          case "ip_cidr": {
+            const kind = value.includes(":") ? "IP-CIDR6" : "IP-CIDR";
+            lines.push(`  - ${scalar(`${kind},${value},${outbound},no-resolve`)}`);
+            break;
+          }
+          case "geosite":
+            lines.push(`  - ${scalar(`GEOSITE,${value},${outbound}`)}`);
+            break;
+          case "geoip":
+            lines.push(`  - ${scalar(`GEOIP,${value},${outbound},no-resolve`)}`);
+            break;
+          case "asn":
+            lines.push(`  - ${scalar(`IP-ASN,${value},${outbound},no-resolve`)}`);
+            break;
+          case "rule_set":
+            if (!ruleSetNames.has(value)) {
+              throw new Error(`clash rule_set rule references unknown rule_set: ${value}`);
+            }
+            lines.push(`  - ${scalar(`RULE-SET,${value},${outbound}`)}`);
+            break;
+          case "process_name":
+            lines.push(`  - ${scalar(`PROCESS-NAME,${value},${outbound}`)}`);
+            break;
+          case "process_path":
+            lines.push(`  - ${scalar(`PROCESS-PATH,${value},${outbound}`)}`);
+            break;
         }
       }
     }

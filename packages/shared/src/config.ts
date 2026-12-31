@@ -15,6 +15,7 @@ import type {
   ProxyNodeConfig,
   ProxyNodeType,
   ProxyRuleConfig,
+  ProxyRuleSetConfig,
   ProxyRuleType,
   ProxySubscriptionConfig,
   ProxyTlsConfig,
@@ -161,9 +162,30 @@ const ProxyGroupSchema = Schema.Struct({
 });
 
 const ProxyRuleSchema = Schema.Struct({
-  type: Schema.Literals(["domain", "domain_suffix", "ip_cidr"]),
+  type: Schema.Literals([
+    "domain",
+    "domain_suffix",
+    "domain_keyword",
+    "domain_regex",
+    "ip_cidr",
+    "geosite",
+    "geoip",
+    "asn",
+    "rule_set",
+    "process_name",
+    "process_path",
+  ]),
   values: Schema.Array(Schema.String),
   outbound: Schema.String,
+});
+
+const ProxyRuleSetSchema = Schema.Struct({
+  url: Schema.optional(Schema.String),
+  path: Schema.optional(Schema.String),
+  format: Schema.optional(Schema.String),
+  behavior: Schema.optional(Schema.String),
+  interval: Schema.optional(Schema.Number),
+  detour: Schema.optional(Schema.String),
 });
 
 const ProxySubscriptionSchema = Schema.Struct({
@@ -191,6 +213,7 @@ const ProxySchema = Schema.Struct({
   nodes: Schema.optional(Schema.Record(Schema.String, ProxyNodeSchema)),
   groups: Schema.optional(Schema.Record(Schema.String, ProxyGroupSchema)),
   rules: Schema.optional(Schema.Array(ProxyRuleSchema)),
+  rule_sets: Schema.optional(Schema.Record(Schema.String, ProxyRuleSetSchema)),
   subscriptions: Schema.optional(Schema.Record(Schema.String, ProxySubscriptionSchema)),
   engines: Schema.optional(Schema.Record(Schema.String, ProxyEngineSchema)),
 });
@@ -1047,16 +1070,22 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
     groupNames.add(group.name);
   }
   for (const name of nodeNames) {
-    if (name === "direct" || name === "DIRECT") {
+    if (name === "direct" || name === "DIRECT" || name === "reject" || name === "REJECT") {
       throw new Error(`proxy node name ${name} is reserved`);
     }
   }
   for (const name of groupNames) {
-    if (name === "direct" || name === "DIRECT" || nodeNames.has(name)) {
+    if (
+      name === "direct" ||
+      name === "DIRECT" ||
+      name === "reject" ||
+      name === "REJECT" ||
+      nodeNames.has(name)
+    ) {
       throw new Error(`proxy group name ${name} conflicts with another outbound`);
     }
   }
-  const outbounds = new Set([...nodeNames, ...groupNames, "direct"]);
+  const outbounds = new Set([...nodeNames, ...groupNames, "direct", "reject"]);
   const nodeByName = new Map(proxyNodes.map((node) => [node.name, node]));
   for (const node of proxyNodes) {
     if (!node.dialer) continue;
@@ -1096,6 +1125,69 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
     visited.add(name);
   };
   for (const name of [...nodeNames, ...groupNames]) visitOutbound(name);
+  const proxyRuleSets: ProxyRuleSetConfig[] = [];
+  const ruleSetNames = new Set<string>();
+  for (const [name, ruleSet] of Object.entries(parsed.proxy?.rule_sets ?? {})) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) {
+      throw new Error(
+        `proxy.rule_sets.${name}: name must start with a letter or digit and contain only letters, digits, dots, underscores or dashes`,
+      );
+    }
+    if (ruleSetNames.has(name)) throw new Error(`proxy rule_set name ${name} conflicts`);
+    const label = `proxy.rule_sets.${name}`;
+    const rawUrl = ruleSet.url?.trim() || undefined;
+    const rawPath = ruleSet.path?.trim() || undefined;
+    if (Boolean(rawUrl) === Boolean(rawPath)) {
+      throw new Error(`${label}: set exactly one of url and path`);
+    }
+    let parsedUrl: string | undefined;
+    let parsedPath: string | undefined;
+    if (rawUrl) {
+      let url: URL;
+      try {
+        url = new URL(rawUrl);
+      } catch {
+        throw new Error(`${label}.url must be a valid URL`);
+      }
+      if (url.protocol !== "http:" && url.protocol !== "https:") {
+        throw new Error(`${label}.url must use http or https`);
+      }
+      parsedUrl = rawUrl;
+    }
+    if (rawPath) {
+      const filePath = path.resolve(baseDir, expandHome(rawPath));
+      if (!existsSync(filePath) || !statSync(filePath).isFile()) {
+        throw new Error(`${label}.path not found: ${filePath}`);
+      }
+      parsedPath = filePath;
+    }
+    const format = ruleSet.format?.trim().toLowerCase() || "binary";
+    if (!["binary", "source", "yaml", "text", "mrs"].includes(format)) {
+      throw new Error(`${label}.format must be binary, source, yaml, text or mrs`);
+    }
+    const behavior = ruleSet.behavior?.trim().toLowerCase() || undefined;
+    if (behavior && !["domain", "ipcidr", "classical"].includes(behavior)) {
+      throw new Error(`${label}.behavior must be domain, ipcidr or classical`);
+    }
+    const interval = ruleSet.interval ?? 86400;
+    if (!Number.isInteger(interval) || interval < 1) {
+      throw new Error(`${label}.interval must be a positive integer`);
+    }
+    const detour = ruleSet.detour?.trim() || undefined;
+    if (detour && !outbounds.has(detour)) {
+      throw new Error(`${label}.detour references unknown outbound: ${detour}`);
+    }
+    proxyRuleSets.push({
+      name,
+      ...(parsedUrl ? { url: parsedUrl } : {}),
+      ...(parsedPath ? { path: parsedPath } : {}),
+      format,
+      ...(behavior ? { behavior } : {}),
+      interval,
+      ...(detour ? { detour } : {}),
+    });
+    ruleSetNames.add(name);
+  }
   const proxyRules: ProxyRuleConfig[] = [];
   for (const [index, rule] of (parsed.proxy?.rules ?? []).entries()) {
     const values = rule.values.map((value) => value.trim()).filter(Boolean);
@@ -1104,6 +1196,13 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
     }
     if (!outbounds.has(rule.outbound)) {
       throw new Error(`proxy.rules[${index}] references unknown outbound: ${rule.outbound}`);
+    }
+    if (rule.type === "rule_set") {
+      for (const value of values) {
+        if (!ruleSetNames.has(value)) {
+          throw new Error(`proxy.rules[${index}] references unknown rule_set: ${value}`);
+        }
+      }
     }
     proxyRules.push({
       type: rule.type as ProxyRuleType,
@@ -1119,6 +1218,15 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
         throw new Error(
           `proxy.subscriptions.${name}: rules[${index}] references unknown outbound: ${rule.outbound}`,
         );
+      }
+      if (rule.type === "rule_set") {
+        for (const value of rule.values) {
+          if (!ruleSetNames.has(value)) {
+            throw new Error(
+              `proxy.subscriptions.${name}: rules[${index}] references unknown rule_set: ${value}`,
+            );
+          }
+        }
       }
       proxyRules.push({
         type: rule.type,
@@ -1218,6 +1326,7 @@ export function loadConfig(options: LoadConfigOptions = {}): PhiConfig {
       nodes: proxyNodes,
       groups: proxyGroups,
       rules: proxyRules,
+      ruleSets: proxyRuleSets,
       final: proxyFinal,
       subscriptions: proxySubscriptions,
       engines: proxyEngines,

@@ -887,6 +887,121 @@ dialer = "direct"
     expect(() => loadConfig({ configPath, env: { HOME: dir } })).toThrow("proxy node or group");
   });
 
+  test("parses rule sets, reject rules and validates rule references", () => {
+    const dir = tempDir();
+    const localRules = path.join(dir, "rules.source");
+    writeFileSync(localRules, "{}");
+    const configPath = path.join(dir, "phi.toml");
+    writeFileSync(
+      configPath,
+      `
+[proxy.nodes.a]
+type = "socks"
+server = "a.example.com"
+port = 1080
+
+[proxy.rule_sets.ads]
+url = "https://example.com/ads.srs"
+format = "binary"
+detour = "direct"
+
+[proxy.rule_sets.local]
+path = "rules.source"
+format = "source"
+behavior = "classical"
+interval = 600
+
+[[proxy.rules]]
+type = "geosite"
+values = ["cn"]
+outbound = "direct"
+
+[[proxy.rules]]
+type = "rule_set"
+values = ["ads"]
+outbound = "reject"
+`,
+    );
+    const config = loadConfig({ configPath, env: { HOME: dir } });
+    expect(config.proxy.ruleSets).toEqual([
+      {
+        name: "ads",
+        url: "https://example.com/ads.srs",
+        format: "binary",
+        interval: 86400,
+        detour: "direct",
+      },
+      {
+        name: "local",
+        path: localRules,
+        format: "source",
+        behavior: "classical",
+        interval: 600,
+      },
+    ]);
+    expect(config.proxy.rules).toEqual([
+      { type: "geosite", values: ["cn"], outbound: "direct" },
+      { type: "rule_set", values: ["ads"], outbound: "reject" },
+    ]);
+
+    writeFileSync(
+      configPath,
+      `
+[proxy.nodes.a]
+type = "socks"
+server = "a.example.com"
+port = 1080
+
+[[proxy.rules]]
+type = "rule_set"
+values = ["missing"]
+outbound = "direct"
+`,
+    );
+    expect(() => loadConfig({ configPath, env: { HOME: dir } })).toThrow("unknown rule_set");
+
+    writeFileSync(
+      configPath,
+      `
+[proxy.rule_sets.bad]
+url = "https://example.com/r.srs"
+path = "rules.source"
+`,
+    );
+    expect(() => loadConfig({ configPath, env: { HOME: dir } })).toThrow("exactly one");
+
+    writeFileSync(
+      configPath,
+      `
+[proxy.rule_sets.bad]
+path = "missing.source"
+`,
+    );
+    expect(() => loadConfig({ configPath, env: { HOME: dir } })).toThrow("path not found");
+
+    writeFileSync(
+      configPath,
+      `
+[proxy.rule_sets.bad]
+url = "https://example.com/r.srs"
+format = "weird"
+`,
+    );
+    expect(() => loadConfig({ configPath, env: { HOME: dir } })).toThrow("format");
+
+    writeFileSync(
+      configPath,
+      `
+[proxy.rule_sets.bad]
+url = "https://example.com/r.srs"
+detour = "missing"
+`,
+    );
+    expect(() => loadConfig({ configPath, env: { HOME: dir } })).toThrow(
+      "detour references unknown",
+    );
+  });
+
   test("parses wireguard nodes and openvpn profile engine", () => {
     const dir = tempDir();
     const profile = path.join(dir, "provider.ovpn");

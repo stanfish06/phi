@@ -41,6 +41,15 @@ export interface ConfigView {
       interval: number;
     }>;
     rules: Array<{ type: string; values: string[]; outbound: string }>;
+    ruleSets: Array<{
+      name: string;
+      url: string | null;
+      path: string | null;
+      format: string;
+      behavior: string | null;
+      interval: number;
+      detour: string | null;
+    }>;
     subscriptions: Array<{
       name: string;
       url: string | null;
@@ -144,6 +153,15 @@ export function configToView(config: PhiConfig): ConfigView {
         type: rule.type,
         values: rule.values,
         outbound: rule.outbound,
+      })),
+      ruleSets: config.proxy.ruleSets.map((ruleSet) => ({
+        name: ruleSet.name,
+        url: ruleSet.url ?? null,
+        path: ruleSet.path ?? null,
+        format: ruleSet.format,
+        behavior: ruleSet.behavior ?? null,
+        interval: ruleSet.interval,
+        detour: ruleSet.detour ?? null,
       })),
       subscriptions: config.proxy.subscriptions.map((subscription) => ({
         name: subscription.name,
@@ -278,6 +296,20 @@ export function formatConfig(config: PhiConfig, color = false): string {
     lines.push(`  ${key("rules")}:`);
     for (const rule of view.proxy.rules) {
       lines.push(`    ${rule.type}(${rule.values.join(", ")}) -> ${rule.outbound}`);
+    }
+  }
+  if (view.proxy.ruleSets.length > 0) {
+    lines.push(`  ${key("rule_sets")}:`);
+    for (const ruleSet of view.proxy.ruleSets) {
+      lines.push(`    ${key(ruleSet.name)}`);
+      pairs("      ", [
+        ["url", ruleSet.url],
+        ["path", ruleSet.path],
+        ["format", ruleSet.format],
+        ["behavior", ruleSet.behavior],
+        ["interval", ruleSet.interval],
+        ["detour", ruleSet.detour],
+      ]);
     }
   }
   if (view.proxy.subscriptions.length > 0) {

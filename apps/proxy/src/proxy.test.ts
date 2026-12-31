@@ -70,6 +70,7 @@ function buildModel(
       { type: "domain_suffix", values: ["example.com"], outbound: "proxy" },
       { type: "ip_cidr", values: ["10.0.0.0/8", "fd00::/8"], outbound: "direct" },
     ],
+    ruleSets: [],
     final: "proxy",
     subscriptions: [],
     engines: [],
@@ -525,6 +526,200 @@ describe("proxy adapters", () => {
     expect(() => resolveProxyTestNodes({ ...model, nodes: [], groups: [] }, [])).toThrow(
       "no proxy nodes",
     );
+  });
+
+  test("renders geo, rule_set, ASN and process rules with explicit engine limits", () => {
+    const base = buildModel();
+    base.rules = [
+      { type: "domain_keyword", values: ["ads"], outbound: "reject" },
+      { type: "domain_regex", values: ["^ad\\."], outbound: "reject" },
+      { type: "geosite", values: ["cn"], outbound: "direct" },
+      { type: "geoip", values: ["cn"], outbound: "direct" },
+      { type: "process_name", values: ["curl"], outbound: "proxy" },
+      { type: "process_path", values: ["/usr/bin/curl"], outbound: "proxy" },
+      { type: "rule_set", values: ["ads"], outbound: "reject" },
+    ];
+    const singboxModel = {
+      ...base,
+      ruleSets: [{ name: "ads", path: "/rules/ads.srs", format: "binary", interval: 86400 }],
+    };
+    const singbox = JSON.parse(singboxEngine.renderConfig(context("singbox", singboxModel))) as {
+      outbounds: Array<Record<string, unknown>>;
+      route: {
+        rules: Array<Record<string, unknown>>;
+        rule_set?: Array<Record<string, unknown>>;
+        find_process?: boolean;
+      };
+    };
+    expect(singbox.outbounds.find((item) => item.tag === "reject")).toEqual({
+      type: "block",
+      tag: "reject",
+    });
+    expect(singbox.route.find_process).toBe(true);
+    expect(singbox.route.rules).toContainEqual({
+      domain_keyword: ["ads"],
+      outbound: "reject",
+    });
+    expect(singbox.route.rules).toContainEqual({
+      domain_regex: ["^ad\\."],
+      outbound: "reject",
+    });
+    expect(singbox.route.rules).toContainEqual({
+      rule_set: ["geosite-cn"],
+      outbound: "direct",
+    });
+    expect(singbox.route.rules).toContainEqual({
+      rule_set: ["geoip-cn"],
+      outbound: "direct",
+    });
+    expect(singbox.route.rules).toContainEqual({
+      process_name: ["curl"],
+      outbound: "proxy",
+    });
+    expect(singbox.route.rules).toContainEqual({
+      process_path: ["/usr/bin/curl"],
+      outbound: "proxy",
+    });
+    expect(singbox.route.rules).toContainEqual({
+      rule_set: ["ads"],
+      outbound: "reject",
+    });
+    expect(singbox.route.rule_set).toEqual(
+      expect.arrayContaining([
+        { type: "local", tag: "ads", format: "binary", path: "/rules/ads.srs" },
+        {
+          type: "remote",
+          tag: "geosite-cn",
+          format: "binary",
+          url: "https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-cn.srs",
+          download_detour: "direct",
+        },
+        {
+          type: "remote",
+          tag: "geoip-cn",
+          format: "binary",
+          url: "https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-cn.srs",
+          download_detour: "direct",
+        },
+      ]),
+    );
+    const asnModel: ProxyConfig = {
+      ...base,
+      rules: [{ type: "asn", values: ["13335"], outbound: "direct" }],
+    };
+    expect(() => singboxEngine.renderConfig(context("singbox", asnModel))).toThrow("asn");
+
+    const clashModel: ProxyConfig = {
+      ...base,
+      ruleSets: [
+        {
+          name: "ads",
+          url: "https://example.com/ads.yaml",
+          format: "yaml",
+          behavior: "classical",
+          interval: 86400,
+        },
+      ],
+      rules: [...base.rules, { type: "asn", values: ["13335"], outbound: "direct" }],
+    };
+    const clash = clashEngine.renderConfig(context("clash", clashModel));
+    expect(clash).toContain("rule-providers:");
+    expect(clash).toContain('"ads": {');
+    expect(clash).toContain('"DOMAIN-KEYWORD,ads,REJECT"');
+    expect(clash).toContain('"DOMAIN-REGEX,^ad\\\\.,REJECT"');
+    expect(clash).toContain('"GEOSITE,cn,DIRECT"');
+    expect(clash).toContain('"GEOIP,cn,DIRECT,no-resolve"');
+    expect(clash).toContain('"IP-ASN,13335,DIRECT,no-resolve"');
+    expect(clash).toContain('"PROCESS-NAME,curl,proxy"');
+    expect(clash).toContain('"PROCESS-PATH,/usr/bin/curl,proxy"');
+    expect(clash).toContain('"RULE-SET,ads,REJECT"');
+    const unsupportedClashFormat: ProxyConfig = {
+      ...clashModel,
+      ruleSets: [{ name: "ads", path: "/rules/ads.srs", format: "binary", interval: 86400 }],
+    };
+    expect(() => clashEngine.renderConfig(context("clash", unsupportedClashFormat))).toThrow(
+      "format binary",
+    );
+
+    const xrayModel: ProxyConfig = {
+      ...base,
+      groups: [],
+      final: "vmess",
+      rules: [
+        { type: "domain_keyword", values: ["ads"], outbound: "reject" },
+        { type: "domain_regex", values: ["^ad\\."], outbound: "reject" },
+        { type: "geosite", values: ["cn"], outbound: "direct" },
+        { type: "geoip", values: ["cn"], outbound: "direct" },
+        { type: "process_name", values: ["curl"], outbound: "vmess" },
+      ],
+    };
+    const xray = JSON.parse(xrayEngine.renderConfig(context("xray", xrayModel))) as {
+      outbounds: Array<Record<string, unknown>>;
+      routing: { rules: Array<Record<string, unknown>> };
+    };
+    expect(xray.outbounds.find((item) => item.tag === "reject")).toMatchObject({
+      protocol: "blackhole",
+    });
+    expect(xray.routing.rules).toContainEqual({
+      domain: ["keyword:ads"],
+      outboundTag: "reject",
+    });
+    expect(xray.routing.rules).toContainEqual({ domain: ["geosite:cn"], outboundTag: "direct" });
+    expect(xray.routing.rules).toContainEqual({ ip: ["geoip:cn"], outboundTag: "direct" });
+    expect(xray.routing.rules).toContainEqual({ process: ["curl"], outboundTag: "vmess" });
+    const xrayAsn: ProxyConfig = {
+      ...xrayModel,
+      rules: [{ type: "asn", values: ["13335"], outbound: "direct" }],
+    };
+    expect(() => xrayEngine.renderConfig(context("xray", xrayAsn))).toThrow("asn");
+    const xrayRuleSet: ProxyConfig = {
+      ...xrayModel,
+      rules: [{ type: "rule_set", values: ["ads"], outbound: "reject" }],
+      ruleSets: [],
+    };
+    expect(() => xrayEngine.renderConfig(context("xray", xrayRuleSet))).toThrow("rule_set");
+    const xrayProcessPath: ProxyConfig = {
+      ...xrayModel,
+      rules: [{ type: "process_path", values: ["/usr/bin/curl"], outbound: "vmess" }],
+    };
+    expect(() => xrayEngine.renderConfig(context("xray", xrayProcessPath))).toThrow("process_path");
+
+    const daeModel: ProxyConfig = {
+      ...base,
+      inbound: undefined,
+      rules: [
+        { type: "domain", values: ["exact.example.com"], outbound: "proxy" },
+        { type: "domain_suffix", values: ["example.com"], outbound: "proxy" },
+        { type: "domain_keyword", values: ["ads"], outbound: "reject" },
+        { type: "domain_regex", values: ["^ad\\."], outbound: "reject" },
+        { type: "geosite", values: ["cn"], outbound: "direct" },
+        { type: "geoip", values: ["cn"], outbound: "direct" },
+        { type: "process_name", values: ["curl"], outbound: "proxy" },
+      ],
+    };
+    const dae = daeEngine.renderConfig(context("dae", daeModel));
+    expect(dae).toContain("domain(full: exact.example.com) -> proxy");
+    expect(dae).toContain("domain(suffix: example.com) -> proxy");
+    expect(dae).toContain("domain(keyword: ads) -> block");
+    expect(dae).toContain("domain(regex: '^ad\\.') -> block");
+    expect(dae).toContain("domain(geosite:cn) -> direct");
+    expect(dae).toContain("dip(geoip:cn) -> direct");
+    expect(dae).toContain("pname('curl') -> proxy");
+    const daeProcessPath: ProxyConfig = {
+      ...daeModel,
+      rules: [{ type: "process_path", values: ["/usr/bin/curl"], outbound: "proxy" }],
+    };
+    expect(() => daeEngine.renderConfig(context("dae", daeProcessPath))).toThrow("process_path");
+    const daeRuleSet: ProxyConfig = {
+      ...daeModel,
+      rules: [{ type: "rule_set", values: ["ads"], outbound: "reject" }],
+    };
+    expect(() => daeEngine.renderConfig(context("dae", daeRuleSet))).toThrow("rule_set");
+    const daeRuleSets: ProxyConfig = {
+      ...daeModel,
+      ruleSets: [{ name: "ads", path: "/tmp/ads", format: "binary", interval: 86400 }],
+    };
+    expect(() => daeEngine.renderConfig(context("dae", daeRuleSets))).toThrow("rule_sets");
   });
 
   test("dae renders nodes/groups/routing and rejects local inbounds", () => {

@@ -10,7 +10,18 @@ export type ProxyNodeType =
   | "trojan"
   | "wireguard";
 export type ProxyGroupType = "select" | "url-test" | "fallback";
-export type ProxyRuleType = "domain" | "domain_suffix" | "ip_cidr";
+export type ProxyRuleType =
+  | "domain"
+  | "domain_suffix"
+  | "domain_keyword"
+  | "domain_regex"
+  | "ip_cidr"
+  | "geosite"
+  | "geoip"
+  | "asn"
+  | "rule_set"
+  | "process_name"
+  | "process_path";
 export type ProxyTransportType = "tcp" | "ws" | "grpc";
 
 export interface ProxyRealityConfig {
@@ -96,6 +107,16 @@ export interface ProxySubscriptionConfig {
   importRules: boolean;
 }
 
+export interface ProxyRuleSetConfig {
+  name: string;
+  url?: string;
+  path?: string;
+  format: string;
+  behavior?: string;
+  interval: number;
+  detour?: string;
+}
+
 export interface ProxyEngineConfig {
   name: ProxyEngineName;
   enabled: boolean;
@@ -111,6 +132,7 @@ export interface ProxyConfig {
   nodes: ProxyNodeConfig[];
   groups: ProxyGroupConfig[];
   rules: ProxyRuleConfig[];
+  ruleSets: ProxyRuleSetConfig[];
   final: string;
   subscriptions: ProxySubscriptionConfig[];
   engines: ProxyEngineConfig[];

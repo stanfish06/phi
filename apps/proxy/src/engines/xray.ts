@@ -253,23 +253,64 @@ export const xrayEngine = createEngine({
         });
       }
     }
+    if (model.ruleSets.length > 0) {
+      throw new Error("xray adapter does not support rule_sets; remove [proxy.rule_sets.*]");
+    }
     const outbounds = model.nodes.map(renderOutbound);
+    outbounds.push({ tag: "reject", protocol: "blackhole", settings: {} });
     outbounds.push({ tag: "direct", protocol: "freedom" });
     const routingRules: Array<Record<string, unknown>> = [];
     for (const rule of model.rules) {
       const outboundTag = target(rule.outbound);
-      if (rule.type === "domain") {
-        routingRules.push({
-          domain: rule.values.map((value) => `full:${value}`),
-          outboundTag,
-        });
-      } else if (rule.type === "domain_suffix") {
-        routingRules.push({
-          domain: rule.values.map((value) => `domain:${value}`),
-          outboundTag,
-        });
-      } else {
-        routingRules.push({ ip: rule.values, outboundTag });
+      switch (rule.type) {
+        case "domain":
+          routingRules.push({
+            domain: rule.values.map((value) => `full:${value}`),
+            outboundTag,
+          });
+          break;
+        case "domain_suffix":
+          routingRules.push({
+            domain: rule.values.map((value) => `domain:${value}`),
+            outboundTag,
+          });
+          break;
+        case "domain_keyword":
+          routingRules.push({
+            domain: rule.values.map((value) => `keyword:${value}`),
+            outboundTag,
+          });
+          break;
+        case "domain_regex":
+          routingRules.push({
+            domain: rule.values.map((value) => `regexp:${value}`),
+            outboundTag,
+          });
+          break;
+        case "ip_cidr":
+          routingRules.push({ ip: rule.values, outboundTag });
+          break;
+        case "geosite":
+          routingRules.push({
+            domain: rule.values.map((value) => `geosite:${value}`),
+            outboundTag,
+          });
+          break;
+        case "geoip":
+          routingRules.push({
+            ip: rule.values.map((value) => `geoip:${value}`),
+            outboundTag,
+          });
+          break;
+        case "process_name":
+          routingRules.push({ process: rule.values, outboundTag });
+          break;
+        case "process_path":
+          throw new Error("xray adapter does not support process_path rules; use process_name");
+        case "asn":
+          throw new Error("xray adapter does not support asn rules; use ip_cidr or geoip");
+        case "rule_set":
+          throw new Error("xray adapter does not support rule_set rules");
       }
     }
     routingRules.push({
