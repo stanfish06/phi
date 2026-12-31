@@ -8,15 +8,16 @@ import {
 } from "@phi/proxy";
 import { printStatuses } from "./format";
 import { runProxySubscriptionCommand } from "./proxy-subscription-cli";
+import { runProxyTestCommand } from "./proxy-test-cli";
 
 function parseProxyArgs(argv: string[]): { action: string; engines: string[] } {
   const [action, ...engines] = argv;
   if (!action) {
-    throw new Error("usage: phi proxy <start|stop|check|subscription> [ENGINE...]");
+    throw new Error("usage: phi proxy <start|stop|check|test|subscription> [ENGINE...]");
   }
   if (!["start", "stop", "check"].includes(action)) {
     throw new Error(
-      `unknown proxy command: ${action} (expected start, stop, check or subscription)`,
+      `unknown proxy command: ${action} (expected start, stop, check, test or subscription)`,
     );
   }
   return { action, engines };
@@ -28,6 +29,9 @@ export async function runProxyCommand(
 ): Promise<number> {
   if (argv[0] === "subscription") {
     return await runProxySubscriptionCommand(argv.slice(1), configPath);
+  }
+  if (argv[0] === "test") {
+    return await runProxyTestCommand(argv.slice(1), configPath);
   }
   try {
     const { action, engines } = parseProxyArgs(argv);

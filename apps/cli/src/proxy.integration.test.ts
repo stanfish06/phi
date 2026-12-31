@@ -9,6 +9,7 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
@@ -68,6 +69,19 @@ if (process.env.FAKE_ENGINE_API_PORT) {
       if (expected && request.headers.get("authorization") !== "Bearer " + expected) {
         return new Response("unauthorized", { status: 401 });
       }
+      const url = new URL(request.url);
+      if (url.pathname.startsWith("/proxies/") && url.pathname.endsWith("/delay")) {
+        if (!url.searchParams.get("url") || !url.searchParams.get("timeout")) {
+          return new Response("missing delay parameters", { status: 400 });
+        }
+        const name = decodeURIComponent(
+          url.pathname.slice("/proxies/".length, -"/delay".length),
+        );
+        if (process.env.FAKE_ENGINE_DELAY_FAIL === name) {
+          return Response.json({ message: "timeout" }, { status: 408 });
+        }
+        return Response.json({ delay: name === "local" ? 42 : 7 });
+      }
       return Response.json({ version: "fake" });
     },
   });
@@ -87,6 +101,7 @@ function setupProxy() {
   const fake = writeFakeEngine(dir);
   const mailPort = freePort();
   const apiPort = freePort();
+  const localPort = freePort();
   const configPath = path.join(dir, "phi.toml");
   writeFileSync(
     configPath,
@@ -105,7 +120,7 @@ mixed_port = 2080
 [proxy.nodes.local]
 type = "socks"
 server = "127.0.0.1"
-port = 1080
+port = ${localPort}
 
 [proxy.groups.proxy]
 type = "select"
@@ -134,7 +149,7 @@ api_secret_env = "FAKE_API_SECRET"
   };
   const cfg = ["--config", configPath];
   const stateDir = path.join(env.XDG_STATE_HOME, "phi");
-  return { dir, configPath, env, cfg, mailPort, apiPort, stateDir };
+  return { dir, configPath, env, cfg, mailPort, apiPort, localPort, stateDir };
 }
 
 describe("phi proxy lifecycle", () => {
@@ -350,6 +365,78 @@ rules:
       expect(listEmpty.stdout).toContain("(no subscriptions)");
     } finally {
       server.stop(true);
+      await runCli(["down", "all", ...cfg], env);
+    }
+  }, 20000);
+
+  test("tests node latency through engine API and TCP fallback", async () => {
+    const { env, cfg, localPort } = setupProxy();
+    let tcpServer: ReturnType<typeof createServer> | undefined;
+    try {
+      const notRunning = await runCli(["proxy", "test", "--engine", "singbox", ...cfg], env);
+      expect(notRunning.code).toBe(1);
+      expect(notRunning.stderr).toContain("stopped");
+
+      const start = await runCli(["proxy", "start", "singbox", ...cfg], env);
+      expect(start.code).toBe(0);
+      const apiTest = await runCli(
+        [
+          "proxy",
+          "test",
+          "--json",
+          "--url",
+          "http://example.com/health",
+          "--timeout",
+          "1234",
+          "--concurrency",
+          "2",
+          ...cfg,
+        ],
+        env,
+      );
+      expect(apiTest.code).toBe(0);
+      expect(JSON.parse(apiTest.stdout)).toEqual([
+        { name: "local", ok: true, mode: "api", delayMs: 42 },
+      ]);
+      const groupTest = await runCli(["proxy", "test", "proxy", ...cfg], env);
+      expect(groupTest.code).toBe(0);
+      expect(groupTest.stdout).toContain("local");
+      expect(groupTest.stdout).toContain("42 ms");
+      expect(groupTest.stdout).toContain("api");
+      const unknown = await runCli(["proxy", "test", "missing", ...cfg], env);
+      expect(unknown.code).toBe(1);
+      expect(unknown.stderr).toContain("unknown proxy node or group");
+      await runCli(["proxy", "stop", "singbox", ...cfg], env);
+
+      const failStart = await runCli(["proxy", "start", "singbox", ...cfg], {
+        ...env,
+        FAKE_ENGINE_DELAY_FAIL: "local",
+      });
+      expect(failStart.code).toBe(0);
+      const failedTest = await runCli(["proxy", "test", "--json", ...cfg], env);
+      expect(failedTest.code).toBe(1);
+      expect(JSON.parse(failedTest.stdout)).toEqual([
+        {
+          name: "local",
+          ok: false,
+          mode: "api",
+          error: "HTTP 408: timeout",
+        },
+      ]);
+      await runCli(["proxy", "stop", "singbox", ...cfg], env);
+
+      tcpServer = createServer((socket) => socket.end());
+      await new Promise<void>((resolve) => tcpServer?.listen(localPort, "127.0.0.1", resolve));
+      const tcpTest = await runCli(["proxy", "test", "--json", ...cfg], env);
+      expect(tcpTest.code).toBe(0);
+      const tcpResults = JSON.parse(tcpTest.stdout) as Array<Record<string, unknown>>;
+      expect(tcpResults[0]).toMatchObject({ name: "local", ok: true, mode: "tcp" });
+      expect(typeof tcpResults[0]?.delayMs).toBe("number");
+      const forcedTcp = await runCli(["proxy", "test", "--tcp", ...cfg], env);
+      expect(forcedTcp.code).toBe(0);
+      expect(forcedTcp.stdout).toContain("tcp");
+    } finally {
+      tcpServer?.close();
       await runCli(["down", "all", ...cfg], env);
     }
   }, 20000);

@@ -10,6 +10,7 @@ import { clashEngine } from "./engines/clash";
 import { daeEngine } from "./engines/dae";
 import { singboxEngine } from "./engines/singbox";
 import { xrayEngine } from "./engines/xray";
+import { resolveProxyTestNodes } from "./health";
 
 function node(
   overrides: Partial<ProxyNodeConfig> & Pick<ProxyNodeConfig, "name" | "type">,
@@ -501,6 +502,29 @@ describe("proxy adapters", () => {
     expect(() =>
       daeEngine.renderConfig(context("dae", { ...xrayModel, inbound: undefined })),
     ).toThrow("proxy chains");
+  });
+
+  test("resolves node and group test targets with dedupe", () => {
+    const model = buildModel();
+    expect(resolveProxyTestNodes(model, []).map((item) => item.name)).toEqual([
+      "ss",
+      "vmess",
+      "vless",
+      "trojan",
+    ]);
+    expect(resolveProxyTestNodes(model, ["proxy"]).map((item) => item.name)).toEqual([
+      "ss",
+      "vmess",
+    ]);
+    expect(resolveProxyTestNodes(model, ["vless", "proxy"]).map((item) => item.name)).toEqual([
+      "vless",
+      "ss",
+      "vmess",
+    ]);
+    expect(() => resolveProxyTestNodes(model, ["missing"])).toThrow("unknown proxy node or group");
+    expect(() => resolveProxyTestNodes({ ...model, nodes: [], groups: [] }, [])).toThrow(
+      "no proxy nodes",
+    );
   });
 
   test("dae renders nodes/groups/routing and rejects local inbounds", () => {

@@ -54,6 +54,7 @@ const GROUPS: Array<{ title: string; commands: Row[] }> = [
       ["proxy start [ENGINE...]", "Validate, render and start enabled proxy engines"],
       ["proxy stop [ENGINE...]", "Stop proxy engines"],
       ["proxy check [ENGINE...]", "Check engine process/API status without changing state"],
+      ["proxy test [NODE...]", "Test node latency via engine API or TCP fallback"],
       ["proxy subscription <cmd>", "Add, list, refresh or remove Clash/URI proxy subscriptions"],
     ],
   },
@@ -344,11 +345,31 @@ const HELP: Record<string, CommandHelp> = {
     examples: ["email verify signed.eml"],
   },
   proxy: {
-    usage: "<start|stop|check|subscription> [ENGINE...]",
+    usage: "<start|stop|check|test|subscription> [ENGINE...]",
     description:
-      "Proxy engine lifecycle for enabled [proxy.engines.<name>] entries (singbox, clash, xray, dae, openvpn) and subscription management. start renders config, validates with the engine binary, stages config under the state directory and spawns detached; check combines pid liveness with the API probe when api_port is set.",
+      "Proxy engine lifecycle for enabled [proxy.engines.<name>] entries (singbox, clash, xray, dae, openvpn), node latency tests and subscription management. start renders config, validates with the engine binary, stages config under the state directory and spawns detached; check combines pid liveness with the API probe when api_port is set.",
     flags: [],
-    examples: ["proxy start", "proxy check clash", "proxy subscription update"],
+    examples: ["proxy start", "proxy check clash", "proxy test", "proxy subscription update"],
+  },
+  "proxy test": {
+    usage:
+      "[NODE|GROUP...] [--url URL] [--timeout MS] [--concurrency N] [--engine ENGINE] [--tcp] [--json]",
+    description:
+      "Measure proxy latency for selected nodes/groups (default all). Uses a running sing-box/clash Clash-API /proxies/<name>/delay endpoint when an engine with api_port is running (or --engine names one); otherwise falls back to TCP connect latency to each node server:port, or force TCP with --tcp. Errors on any failed node return non-zero; --json prints per-node results.",
+    flags: [
+      ["--url URL", "Delay test URL (default http://www.gstatic.com/generate_204)"],
+      ["--timeout MS", "Per-node timeout in milliseconds (default 5000)"],
+      ["--concurrency N", "Parallel tests (default 4, max 64)"],
+      ["--engine NAME", "Require a specific engine with api_port running"],
+      ["--tcp", "Skip engine API and test TCP connect latency"],
+      ["--json", "Print results as JSON"],
+    ],
+    examples: [
+      "proxy test",
+      "proxy test hk jp --concurrency 8",
+      "proxy test proxy --engine clash",
+      "proxy test --tcp --timeout 2000",
+    ],
   },
   "proxy subscription": {
     usage: "<add|list|update|remove> ... [--config PATH]",
